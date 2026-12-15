@@ -1,0 +1,256 @@
+#ifndef VIDEO_PIPELINE_H_
+#define VIDEO_PIPELINE_H_
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <d3d11_1.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+// Pipeline video nativa: cattura DXGI -> ridimensionamento -> encoder FFmpeg
+// (processo figlio) -> frame codificati consegnati a Dart.
+//
+// Tenere cattura ed encoding fuori dal thread Dart evita di trasferire 3-8 MB
+// per frame sul method channel (era il limite principale, ~7 FPS).
+class VideoPipeline {
+ public:
+  // (payload, keyframe, width, height, pts_us)
+  using FrameSink = std::function<void(std::vector<uint8_t>&&, bool, int, int,
+                                       int64_t)>;
+
+  explicit VideoPipeline(FrameSink sink);
+  ~VideoPipeline();
+
+  bool Start(const std::string& ffmpeg_path, int codec, int bitrate_kbps,
+             int fps, int max_width, int max_height, std::string* error);
+  void Stop();
+  bool running() const { return running_.load(); }
+  // Segmenti KCP ancora da confermare: se troppi, rallentiamo la cattura
+  // invece di accumulare ritardo sul telefono.
+  void UpdateQueueDepth(int segments) {
+    queue_segments_ = segments;
+    queue_ts_ms_ = GetTickCount64();
+  }
+  // Latenza misurata (RTT KCP): usata dal controllo di congestione per
+  // distinguere la coda fisiologica (banda x RTT) dalla congestione vera
+  // (ritardo in più rispetto al minimo storico). È lo stesso segnale che usa
+  // il delay-based congestion control di WebRTC.
+  void UpdateRtt(int rtt_ms) {
+    if (rtt_ms <= 0) return;
+    rtt_ms_ = rtt_ms;
+    const int min_rtt = rtt_min_ms_.load();
+    if (min_rtt == 0 || rtt_ms < min_rtt) {
+      rtt_min_ms_ = rtt_ms;
+    } else if (rtt_ms > min_rtt) {
+      // Risalita lenta (1 ms per aggiornamento, ~1 s): un cambio di percorso
+      // non deve lasciare la soglia minima bloccata per sempre.
+      rtt_min_ms_ = min_rtt + 1;
+    }
+  }
+
+  // Forza un keyframe riavviando SOLO il processo encoder: cattura DXGI,
+  // resize e thread di cattura restano vivi. Prima una PLI del telefono
+  // rifaceva anche tutta l'inizializzazione DXGI, cioè 300-600 ms di schermo
+  // fermo a ogni richiesta.
+  void RequestKeyframe();
+
+  // Nuovo bitrate richiesto dall'app o dal controllo di congestione. Viene
+  // applicato al prossimo riavvio dell'encoder (ffmpeg non accetta cambi a
+  // caldo), quindi non riavvia nulla se il valore non cambia.
+  void SetBitrate(int kbps);
+
+  // Bitrate realmente in uso dall'encoder (dopo il controllo di congestione).
+  // Il pacer KCP deve seguire questo valore, non il target scelto dall'utente:
+  // altrimenti su una rete lenta continua a spingere a 1,5x il target e
+  // riempie le code, causando perdite e scatti.
+  int ActiveBitrateKbps() const { return active_bitrate_kbps_.load(); }
+
+  // Tetto di FPS chiesto dal telefono quando il suo decoder non tiene il
+  // passo (telefono lento o emulatore). 0 = nessun tetto.
+  void SetFpsCap(int fps) { fps_cap_ = fps > 0 ? fps : 0; }
+
+  // Cambio del frame rate richiesto dall'app senza riavviare l'encoder:
+  // ffmpeg accetta un input più lento senza problemi, mentre un riavvio
+  // costava un keyframe e ~40 ms di video fermo.
+  void SetTargetFps(int fps) { requested_fps_ = fps > 0 ? fps : 0; }
+
+  // Un keyframe 1080p è un burst noto e più grande dei P-frame: il controllo
+  // di frame rate non deve scambiarlo per congestione e tagliare gli FPS.
+  // La tolleranza dura poco e scade da sola.
+  void NoteKeyframe(int bytes);
+
+  // Codici degli encoder supportati (stessi valori del protocollo).
+  static constexpr int kCodecVp9 = 1;
+  static constexpr int kCodecAv1 = 2;
+  static constexpr int kCodecH264 = 3;
+  static constexpr int kCodecH265 = 4;
+
+ private:
+  void CaptureLoop();
+  void ReaderLoop();
+  bool StartEncoder(std::string* error);
+  void StopEncoder();
+  bool InitDxgi();
+  void ReleaseDxgi();
+  // Cattura GDI (BitBlt): usata per le VM (VMware/VirtualBox) e per le GPU
+  // senza duplicazione desktop DXGI, dove DXGI dà frame neri o alternati.
+  bool InitGdiCapture();
+  void ReleaseGdiCapture();
+  bool CaptureFrameGdi(bool& has_update, bool& idle);
+  // [idle] è vero quando il desktop non ha presentato nulla (nessun pixel
+  // nuovo): non è un errore, serve solo a non far aspettare la pipeline.
+  bool CaptureFrame(bool& has_update, bool& idle, UINT acquire_timeout_ms);
+  bool ComposeFrame(bool desktop_changed, bool& has_update);
+  bool ParseIvfFrame(std::vector<uint8_t>& buffer, bool& header_parsed,
+                     int& emitted);
+  bool ParseAnnexB(std::vector<uint8_t>& buffer, int& emitted,
+                   const std::vector<uint8_t>& chunk, DWORD read);
+  void EmitFrame(std::vector<uint8_t>&& payload, bool keyframe, int& emitted);
+  void ApplyCongestionControl();
+  // Frame rate adattivo: quando la rete non regge il bitrate richiesto si
+  // abbassano gli FPS (mai la risoluzione), così l'encoder produce meno dati
+  // senza rompere la catena dei P-frame e senza chiedere IDR a raffica.
+  void UpdateAdaptiveFrameRate(int queue_segments, int budget_segments,
+                               int rtt_ms);
+  // Timestamp del frame catturato che ha prodotto il prossimo frame in uscita
+  // dall'encoder. I due flussi sono in ordine, quindi una coda FIFO li accoppia
+  // esattamente (con un solo timestamp condiviso tutti i frame sembravano
+  // catturati nell'ultimo istante).
+  int64_t NextPtsUs();
+
+  FrameSink sink_;
+  std::thread capture_thread_;
+  std::thread reader_thread_;
+  std::atomic<bool> running_{false};
+  std::atomic<bool> encoder_alive_{false};
+
+  PROCESS_INFORMATION proc_{};
+  HANDLE stdin_w_ = nullptr;
+  HANDLE stdout_r_ = nullptr;
+  std::string ffmpeg_path_;
+  int codec_ = 1;
+  // Atomico: il thread di cattura può cambiare il frame rate a caldo mentre
+  // il thread lettore riavvia l'encoder.
+  std::atomic<int> fps_{60};
+  int bitrate_kbps_ = 8000;
+
+  int max_w_ = 1920;
+  int max_h_ = 1080;
+  // Risoluzione inviata all'encoder (input della pipe).
+  int pipe_w_ = 0;
+  int pipe_h_ = 0;
+  // Risoluzione del frame codificato (quella comunicata al telefono).
+  int out_w_ = 0;
+  int out_h_ = 0;
+  int cur_w_ = 0;
+  int cur_h_ = 0;
+
+  ID3D11Device* d3d_device_ = nullptr;
+  ID3D11DeviceContext* d3d_context_ = nullptr;
+  IDXGIOutputDuplication* dxgi_dupl_ = nullptr;
+  ID3D11Texture2D* staging_tex_ = nullptr;
+  int native_w_ = 0;
+  int native_h_ = 0;
+
+  // Cattura GDI di riserva (VM / driver senza DXGI Desktop Duplication).
+  bool gdi_mode_ = false;
+  HDC gdi_screen_dc_ = nullptr;
+  HDC gdi_mem_dc_ = nullptr;
+  HBITMAP gdi_bmp_ = nullptr;
+  HGDIOBJ gdi_old_bmp_ = nullptr;
+  void* gdi_bits_ = nullptr;
+
+  // Ridimensionamento su GPU (ID3D11VideoProcessor): se il desktop non è
+  // 1920x1080 il frame viene scalato dalla GPU nella risoluzione di uscita,
+  // quindi la CPU legge solo i byte del frame 1080p e non deve interpolare.
+  // Se la GPU non supporta il video processor si ricade sullo scaling in C++.
+  bool video_proc_ok_ = false;
+  bool gpu_verified_ = false;
+  ID3D11VideoDevice* video_device_ = nullptr;
+  ID3D11VideoContext* video_context_ = nullptr;
+  ID3D11VideoProcessorEnumerator* vp_enum_ = nullptr;
+  ID3D11VideoProcessor* vp_ = nullptr;
+  ID3D11Texture2D* vp_in_tex_ = nullptr;
+  ID3D11Texture2D* vp_out_tex_ = nullptr;
+  ID3D11Texture2D* vp_out_staging_ = nullptr;
+  ID3D11VideoProcessorOutputView* vp_out_view_ = nullptr;
+  ID3D11VideoProcessorInputView* vp_in_view_ = nullptr;
+  bool InitVideoProcessor();
+  void ReleaseVideoProcessor();
+  bool ScaleWithGpu();
+
+  std::vector<uint8_t> frame_;
+  // Copia del desktop senza cursore: il cursore viene ridisegnato sopra a ogni
+  // frame, così può muoversi anche quando il desktop non cambia (DXGI non
+  // include il puntatore e non presenta frame se cambia solo quello).
+  std::vector<uint8_t> clean_frame_;
+  std::vector<int> x_offsets_;
+  std::vector<int> x_weight_;
+  std::deque<int64_t> pts_queue_;
+  std::mutex pts_mutex_;
+  std::atomic<int> queue_segments_{0};
+  std::atomic<uint64_t> queue_ts_ms_{0};
+  std::atomic<int> keyframe_segments_{0};
+  std::atomic<uint64_t> keyframe_grace_until_ms_{0};
+  std::atomic<int64_t> capture_ts_us_{0};
+  std::atomic<int> rtt_ms_{0};
+  std::atomic<int> rtt_min_ms_{0};
+  // Frame rate reale alimentato all'encoder (può essere < fps_ quando la rete
+  // è lenta). Il thread di cattura è l'unico a calcolarlo.
+  std::atomic<int> feed_fps_{0};
+  std::atomic<int> fps_cap_{0};
+  std::atomic<int> requested_fps_{0};
+  int64_t rate_eval_ms_ = 0;
+  int64_t fps_lower_since_ms_ = 0;
+  int64_t fps_raise_since_ms_ = 0;
+  // Bitrate effettivo: parte dal valore richiesto e si adatta alla banda
+  // realmente disponibile (controllo di congestione AIMD).
+  std::atomic<int> active_bitrate_kbps_{0};
+  int requested_bitrate_kbps_ = 0;
+  int64_t last_bitrate_change_ms_ = 0;
+  int stable_seconds_ = 0;
+  int high_samples_ = 0;
+  // Tempo di permanenza sopra/sotto soglia: il controllo di congestione
+  // agisce su secondi consecutivi, non su singoli campioni (prima 2 campioni
+  // = ~32 ms, quindi un keyframe faceva oscillare il bitrate).
+  int64_t high_since_ms_ = 0;
+  int64_t low_since_ms_ = 0;
+  std::atomic<int64_t> encoder_start_ms_{0};
+  bool encoder_is_amf_ = false;
+  bool software_fallback_ = false;
+  // Il thread lettore è l'unico proprietario del ciclo di vita del processo
+  // ffmpeg: il cambio di bitrate gli passa solo una richiesta. Chiudere i pipe
+  // da un altro thread mentre il lettore è bloccato in ReadFile lo farebbe
+  // uscire e il video si fermerebbe per sempre.
+  std::atomic<bool> restart_requested_{false};
+  std::atomic<bool> restarting_{false};
+  // Una PLI può arrivare più volte al secondo (frame perso, decoder che si
+  // riconfigura): un riavvio per ognuna terrebbe il video perennemente in
+  // avvio. Si accettano al massimo una ogni kKeyframeMinIntervalMs.
+  std::atomic<int64_t> last_keyframe_request_ms_{0};
+  // Bitrate richiesto dall'app: lo applica il thread di cattura, che è
+  // l'unico a scrivere i campi non atomici usati dall'encoder.
+  std::atomic<int> bitrate_request_kbps_{0};
+  static constexpr int64_t kKeyframeMinIntervalMs = 600;
+  static constexpr int64_t kKeyframeGraceMs = 1500;
+  // Parametri del flusso H.264/H.265 (Annex-B).
+  bool annexb_mode_ = false;
+  std::vector<uint8_t> parameter_sets_;
+  int cap_frames_ = 0;
+  double cap_ms_sum_ = 0;
+  double wr_ms_sum_ = 0;
+  std::chrono::steady_clock::time_point stat_start_{};
+};
+
+#endif  // VIDEO_PIPELINE_H_
+

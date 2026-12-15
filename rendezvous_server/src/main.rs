@@ -1,0 +1,841 @@
+mod protocol;
+mod registry;
+mod upnp;
+
+use protocol::{
+    encode_packet, format_device_id, parse_packet, Packet, PunchRole, MAX_PACKET_SIZE,
+};
+use registry::PeerRegistry;
+use std::env;
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+struct ServerConfig {
+    bind_ip: String,
+    port: u16,
+    db_path: PathBuf,
+    stats_interval_secs: u64,
+    /// Apre la porta UDP sul router (UPnP/NAT-PMP) per l'uso da fuori casa.
+    auto_port_forward: bool,
+    /// Porta pubblica sul router (default: la stessa di ascolto).
+    external_port: u16,
+    /// Durata del mapping richiesto al router (0 = permanente).
+    upnp_lease_secs: u32,
+    /// Gateway da usare per NAT-PMP (default: dedotto).
+    gateway: Option<Ipv4Addr>,
+}
+
+impl ServerConfig {
+    fn from_args() -> Self {
+        let mut bind_ip = env::var("RENDEZVOUS_BIND").unwrap_or_else(|_| "0.0.0.0".to_string());
+        let mut port: u16 = env::var("RENDEZVOUS_PORT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(21116);
+        let mut db_path = PathBuf::from(
+            env::var("RENDEZVOUS_DB").unwrap_or_else(|_| "rendezvous_registry.tsv".to_string()),
+        );
+        let mut stats_interval_secs: u64 = 15;
+        let mut auto_port_forward = env::var("RENDEZVOUS_NO_UPNP").is_err();
+        let mut external_port: Option<u16> = None;
+        let mut upnp_lease_secs: u32 = 0;
+        let mut gateway: Option<Ipv4Addr> = None;
+
+        let mut args = env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--bind" | "-b" => {
+                    if let Some(val) = args.next() {
+                        bind_ip = val;
+                    }
+                }
+                "--port" | "-p" => {
+                    if let Some(val) = args.next() {
+                        if let Ok(p) = val.parse::<u16>() {
+                            port = p;
+                        }
+                    }
+                }
+                "--db" => {
+                    if let Some(val) = args.next() {
+                        db_path = PathBuf::from(val);
+                    }
+                }
+                "--stats" => {
+                    if let Some(val) = args.next() {
+                        if let Ok(s) = val.parse::<u64>() {
+                            stats_interval_secs = s.max(1);
+                        }
+                    }
+                }
+                "--no-upnp" => {
+                    auto_port_forward = false;
+                }
+                "--upnp" => {
+                    auto_port_forward = true;
+                }
+                "--external-port" => {
+                    if let Some(val) = args.next() {
+                        if let Ok(p) = val.parse::<u16>() {
+                            external_port = Some(p);
+                        }
+                    }
+                }
+                "--upnp-lease" => {
+                    if let Some(val) = args.next() {
+                        if let Ok(s) = val.parse::<u32>() {
+                            upnp_lease_secs = s;
+                        }
+                    }
+                }
+                "--gateway" => {
+                    if let Some(val) = args.next() {
+                        if let Ok(ip) = val.parse::<Ipv4Addr>() {
+                            gateway = Some(ip);
+                        }
+                    }
+                }
+                "--help" | "-h" => {
+                    println!("Rendez-Vous Server UDP/KCP v1.1.0");
+                    println!("Uso: rendezvous_server.exe [OPZIONI]");
+                    println!("  --bind, -b <IP>       Indirizzo di ascolto (default: 0.0.0.0)");
+                    println!("  --port, -p <PORTA>    Porta UDP (default: 21116)");
+                    println!("  --db <FILE>           Database ID persistenti (default: rendezvous_registry.tsv)");
+                    println!("  --stats <SECONDI>     Intervallo log statistiche (default: 15)");
+                    println!("  --no-upnp             Non aprire la porta sul router (default: la apre)");
+                    println!("  --external-port <P>   Porta pubblica sul router (default: uguale a --port)");
+                    println!("  --upnp-lease <SEC>    Durata mapping UPnP, 0 = permanente (default: 0)");
+                    println!("  --gateway <IP>        Gateway per NAT-PMP (default: dedotto)");
+                    std::process::exit(0);
+                }
+                _ => {}
+            }
+        }
+
+        Self {
+            bind_ip,
+            port,
+            db_path,
+            stats_interval_secs,
+            auto_port_forward,
+            external_port: external_port.unwrap_or(port),
+            upnp_lease_secs,
+            gateway,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Telemetry {
+    rx_packets: u64,
+    tx_packets: u64,
+    punch_requests: u64,
+    relayed_kcp_packets: u64,
+    relayed_kcp_bytes: u64,
+    dropped_packets: u64,
+    /// Vero quando un client è arrivato dall'IP pubblico (porta aperta).
+    wan_seen: bool,
+}
+
+fn is_private_ipv4(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        std::net::IpAddr::V6(_) => true,
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn handle_datagram(
+    buf: &[u8],
+    src_addr: SocketAddr,
+    socket: &UdpSocket,
+    registry: &mut PeerRegistry,
+    tx_buf: &mut Vec<u8>,
+    stats: &mut Telemetry,
+    server_port: u16,
+) {
+    stats.rx_packets += 1;
+
+    let pkt = match parse_packet(buf) {
+        Ok(p) => p,
+        Err(_) => {
+            stats.dropped_packets += 1;
+            return;
+        }
+    };
+
+    match pkt {
+        Packet::RegisterReq {
+            token,
+            device_type,
+            lan_addr,
+            pass_hash,
+        } => match registry.register_or_refresh(token, device_type, src_addr, lan_addr, pass_hash) {
+            Ok((assigned_id, public_addr, is_new)) => {
+                println!(
+                    "[REGISTER] ID={} ({}) | Pub={} | LAN={} | {}",
+                    format_device_id(assigned_id),
+                    device_type.label(),
+                    public_addr,
+                    lan_addr,
+                    if is_new { "NUOVO ID" } else { "RICONNESSO" }
+                );
+
+                encode_packet(
+                    &Packet::RegisterAck {
+                        assigned_id,
+                        public_addr,
+                        status: 0,
+                    },
+                    tx_buf,
+                );
+                if socket.send_to(tx_buf, src_addr).is_ok() {
+                    stats.tx_packets += 1;
+                }
+                // Se arriva un client dall'IP pubblico significa che il port
+                // forwarding sul router funziona: lo segnaliamo una volta.
+                if !stats.wan_seen && !is_private_ipv4(src_addr.ip()) {
+                    stats.wan_seen = true;
+                    println!(
+                        "[WAN] Connessione da Internet riuscita ({}): il port \
+                         forwarding è attivo, il PC è raggiungibile da fuori casa.",
+                        src_addr
+                    );
+                }
+            }
+            Err(err_status) => {
+                stats.dropped_packets += 1;
+                encode_packet(
+                    &Packet::RegisterAck {
+                        assigned_id: 0,
+                        public_addr: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
+                        status: err_status,
+                    },
+                    tx_buf,
+                );
+                if socket.send_to(tx_buf, src_addr).is_ok() {
+                    stats.tx_packets += 1;
+                }
+            }
+        },
+
+        Packet::HeartbeatPing {
+            device_id,
+            timestamp_ms,
+        } => {
+            if registry.heartbeat(device_id, src_addr) {
+                let online_peers = registry.online_count() as u32;
+                encode_packet(
+                    &Packet::HeartbeatPong {
+                        timestamp_ms,
+                        online_peers,
+                    },
+                    tx_buf,
+                );
+                if socket.send_to(tx_buf, src_addr).is_ok() {
+                    stats.tx_packets += 1;
+                }
+            } else {
+                stats.dropped_packets += 1;
+            }
+        }
+
+        Packet::ConnectReq {
+            source_id,
+            target_id,
+            token,
+            pass_hash,
+        } => {
+            stats.punch_requests += 1;
+            match registry.initiate_connection(source_id, target_id, token, pass_hash, src_addr) {
+                Ok(pair) => {
+                    println!(
+                        "[PUNCH] {} -> {} | ConvID={} | Pub: {} <-> {} | LAN: {} <-> {}",
+                        format_device_id(pair.source_id),
+                        format_device_id(pair.target_id),
+                        pair.conv_id,
+                        pair.source_public,
+                        pair.target_public,
+                        pair.source_lan,
+                        pair.target_lan
+                    );
+
+                    // 1. Invia coordinate del Controller al PC Host (target)
+                    encode_packet(
+                        &Packet::PunchInit {
+                            peer_id: pair.source_id,
+                            peer_public: pair.source_public,
+                            peer_lan: pair.source_lan,
+                            conv_id: pair.conv_id,
+                            role: PunchRole::Host,
+                        },
+                        tx_buf,
+                    );
+                    if socket.send_to(tx_buf, pair.target_sock).is_ok() {
+                        stats.tx_packets += 1;
+                    }
+
+                    // 2. Invia coordinate del PC Host al Controller (source)
+                    encode_packet(
+                        &Packet::PunchInit {
+                            peer_id: pair.target_id,
+                            peer_public: pair.target_public,
+                            peer_lan: pair.target_lan,
+                            conv_id: pair.conv_id,
+                            role: PunchRole::Client,
+                        },
+                        tx_buf,
+                    );
+                    if socket.send_to(tx_buf, pair.source_sock).is_ok() {
+                        stats.tx_packets += 1;
+                    }
+                }
+                Err(err_code) => {
+                    println!(
+                        "[CONNECT_ERR] {} -> {} | Motivo={:?}",
+                        format_device_id(source_id),
+                        format_device_id(target_id),
+                        err_code
+                    );
+                    encode_packet(
+                        &Packet::ConnectErr {
+                            target_id,
+                            err_code,
+                        },
+                        tx_buf,
+                    );
+                    if socket.send_to(tx_buf, src_addr).is_ok() {
+                        stats.tx_packets += 1;
+                    }
+                }
+            }
+        }
+
+        Packet::RelayOpenReq {
+            source_id,
+            target_id,
+            conv_id,
+        } => {
+            if let Some(target_sock) = registry.authorize_relay(source_id, target_id, src_addr) {
+                println!(
+                    "[RELAY_FALLBACK] Attivato ponte UDP/KCP: {} <-> {} (ConvID={})",
+                    format_device_id(source_id),
+                    format_device_id(target_id),
+                    conv_id
+                );
+                encode_packet(
+                    &Packet::RelayOpenAck {
+                        peer_id: target_id,
+                        conv_id,
+                        status: 0,
+                    },
+                    tx_buf,
+                );
+                if socket.send_to(tx_buf, src_addr).is_ok() {
+                    stats.tx_packets += 1;
+                }
+                encode_packet(
+                    &Packet::RelayOpenAck {
+                        peer_id: source_id,
+                        conv_id,
+                        status: 0,
+                    },
+                    tx_buf,
+                );
+                if socket.send_to(tx_buf, target_sock).is_ok() {
+                    stats.tx_packets += 1;
+                }
+            } else {
+                stats.dropped_packets += 1;
+                println!(
+                    "[RELAY_REJECT] {} -> {} (ConvID={}) da {}: peer offline o addr non corrispondente",
+                    format_device_id(source_id),
+                    format_device_id(target_id),
+                    conv_id,
+                    src_addr
+                );
+            }
+        }
+
+        Packet::RelayKcpData {
+            source_id,
+            target_id,
+            kcp_frame,
+        } => {
+            if let Some(target_sock) = registry.authorize_relay(source_id, target_id, src_addr) {
+                if socket.send_to(buf, target_sock).is_ok() {
+                    stats.tx_packets += 1;
+                    stats.relayed_kcp_packets += 1;
+                    stats.relayed_kcp_bytes += kcp_frame.len() as u64;
+                }
+            } else {
+                stats.dropped_packets += 1;
+            }
+        }
+
+        Packet::DisconnectNotify {
+            source_id,
+            target_id,
+        } => {
+            if let Some(target_sock) = registry.disconnect_pair(source_id, target_id) {
+                println!(
+                    "[DISCONNECT] {} X {}",
+                    format_device_id(source_id),
+                    format_device_id(target_id)
+                );
+                if socket.send_to(buf, target_sock).is_ok() {
+                    stats.tx_packets += 1;
+                }
+            }
+        }
+
+        Packet::DiscoverReq => {
+            encode_packet(
+                &Packet::DiscoverAck { server_port },
+                tx_buf,
+            );
+            if socket.send_to(tx_buf, src_addr).is_ok() {
+                stats.tx_packets += 1;
+                println!("[DISCOVER] Risposta inviata a {}", src_addr);
+            }
+        }
+
+        _ => {
+            stats.dropped_packets += 1;
+        }
+    }
+}
+
+fn main() {
+    // Il server stampa testo UTF-8 (italiano): senza questo, nella console di
+    // Windows le lettere accentate apparirebbero corrotte.
+    #[cfg(windows)]
+    unsafe {
+        extern "system" {
+            fn SetConsoleOutputCP(code_page: u32) -> i32;
+        }
+        SetConsoleOutputCP(65001);
+    }
+
+    let cfg = ServerConfig::from_args();
+    let bind_addr = format!("{}:{}", cfg.bind_ip, cfg.port);
+
+    // 1. Apre la porta sul router (se richiesto). Va fatto prima di legare il
+    //    socket del server perché il test STUN ha bisogno della porta libera.
+    let mapping = if cfg.auto_port_forward {
+        upnp::open_udp_port(
+            cfg.port,
+            cfg.external_port,
+            cfg.upnp_lease_secs,
+            cfg.gateway,
+            true,
+        )
+    } else {
+        None
+    };
+
+    // 2. Verifica reale: come ci vede Internet sulla nostra porta?
+    let diagnosis = upnp::diagnose(
+        cfg.port,
+        cfg.external_port,
+        mapping.as_ref().and_then(|m| m.external_ip),
+    );
+
+    let socket = match UdpSocket::bind(&bind_addr) {
+        Ok(s) => s,
+        Err(e) if e.kind() == ErrorKind::AddrInUse => {
+            // Caso tipico: si lancia il server due volte (o resta aperta la
+            // finestra precedente). Non è un guasto: è già attivo.
+            eprintln!(
+                "Il server è già in esecuzione: la porta UDP {} è occupata.\n\
+                 Chiudi la finestra dell'altra istanza, oppure fermala con:\n  \
+                 Get-Process rendezvous_server | Stop-Process -Force\n\
+                 Poi rilancia questo comando.",
+                cfg.port
+            );
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!(
+                "ERRORE FATALE: impossibile avviare socket UDP su {}: {}",
+                bind_addr, e
+            );
+            std::process::exit(1);
+        }
+    };
+
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("Impossibile impostare read timeout UDP");
+
+    let running = Arc::new(AtomicBool::new(true));
+    let mut registry = PeerRegistry::new(Some(cfg.db_path.clone()));
+
+    println!("=================================================================");
+    println!("  RENDEZ-VOUS SERVER KCP/UDP v1.1.0 - INFINITYREMOTE");
+    println!("=================================================================");
+    println!("  Ascolto UDP      : {}", bind_addr);
+    println!("  Database ID      : {}", cfg.db_path.display());
+    println!("  ID salvati       : {}", registry.total_registered_ids());
+    println!("  Protocollo       : RV v1 (Hole Punching + KCP Relay VP9/AV1)");
+    println!(
+        "  Port forwarding  : {}",
+        match (&mapping, cfg.auto_port_forward) {
+            (Some(m), _) => format!(
+                "{} -> UDP {} aperta sul router",
+                m.method, m.external_port
+            ),
+            (None, true) => "automatico non riuscito (router senza UPnP/NAT-PMP)".to_string(),
+            (None, false) => "disattivato (--no-upnp)".to_string(),
+        }
+    );
+    println!("-----------------------------------------------------------------");
+    println!("  Raggiungibilità da Internet");
+    print!("{}", diagnosis.report(cfg.port));
+    println!("=================================================================");
+    println!("Server attivo. Premi Ctrl+C per arrestare.\n");
+
+    // 3. Rinnova periodicamente il mapping: alcuni router assegnano lease brevi
+    //    e senza rinnovo la porta si chiuderebbe da sola.
+    if cfg.auto_port_forward {
+        upnp::spawn_keeper(
+            cfg.port,
+            cfg.external_port,
+            cfg.upnp_lease_secs,
+            cfg.gateway,
+            false,
+            diagnosis.reachable,
+        );
+    }
+
+    let mut rx_buf = [0u8; MAX_PACKET_SIZE];
+    let mut tx_buf = Vec::with_capacity(256);
+    let mut stats = Telemetry::default();
+    let mut last_housekeeping = Instant::now();
+    let mut last_stats = Instant::now();
+
+    while running.load(Ordering::Relaxed) {
+        match socket.recv_from(&mut rx_buf) {
+            Ok((len, src_addr)) => {
+                // Un pacchetto malformato non deve mai poter terminare il
+                // processo: un panic qui ucciderebbe il server (e quindi
+                // impedirebbe a tutti i client di registrarsi).
+                let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_datagram(
+                        &rx_buf[..len],
+                        src_addr,
+                        &socket,
+                        &mut registry,
+                        &mut tx_buf,
+                        &mut stats,
+                        cfg.port,
+                    );
+                }));
+                if handled.is_err() {
+                    stats.dropped_packets += 1;
+                    eprintln!("[WARN] Pacchetto da {} scartato (errore interno)", src_addr);
+                }
+            }
+            Err(ref e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
+            Err(ref e) if e.kind() == ErrorKind::ConnectionReset => {
+                // Windows UDP ICMP Port Unreachable (WSAECONNRESET): ignora in sicurezza
+            }
+            Err(e) => {
+                eprintln!("[WARN] Errore ricezione UDP: {}", e);
+            }
+        }
+
+        if last_housekeeping.elapsed() >= Duration::from_secs(5) {
+            let expired = registry.evict_expired();
+            for id in expired {
+                println!("[TIMEOUT] Dispositivo offline rimosso: {}", format_device_id(id));
+            }
+            last_housekeeping = Instant::now();
+        }
+
+        if last_stats.elapsed() >= Duration::from_secs(cfg.stats_interval_secs) {
+            let relayed_mb = (stats.relayed_kcp_bytes as f64) / (1024.0 * 1024.0);
+            let (hosts, mobiles, ctrls) = registry.online_breakdown();
+            println!(
+                "[STATS t={}ms] Online={} (Host={} Mobile={} Ctrl={}) | Salvati={} | RX={} TX={} | Punch={} | RelayKCP={} pkt ({:.2} MB) | Drop={}",
+                now_millis(),
+                registry.online_count(),
+                hosts,
+                mobiles,
+                ctrls,
+                registry.total_registered_ids(),
+                stats.rx_packets,
+                stats.tx_packets,
+                stats.punch_requests,
+                stats.relayed_kcp_packets,
+                relayed_mb,
+                stats.dropped_packets
+            );
+            last_stats = Instant::now();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ConnectErrCode, DeviceType};
+
+    #[test]
+    fn test_conv_id_never_collides_with_magic() {
+        let mut reg = PeerRegistry::new(None);
+        for _ in 0..10_000 {
+            let conv = reg.next_conv_id();
+            assert_ne!(conv, 0);
+            assert_ne!(&conv.to_le_bytes()[0..2], b"RV");
+            assert_ne!(&conv.to_be_bytes()[0..2], b"RV");
+        }
+    }
+
+    #[test]
+    fn test_zero_token_rejected() {
+        let mut reg = PeerRegistry::new(None);
+        let res = reg.register_or_refresh(
+            [0u8; 16],
+            DeviceType::PcHost,
+            "127.0.0.1:40000".parse().unwrap(),
+            SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), 40000),
+            [0u8; 32],
+        );
+        assert_eq!(res, Err(1));
+    }
+
+    #[test]
+    fn test_lan_discovery() {
+        let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server_addr = server_sock.local_addr().unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let mut registry = PeerRegistry::new(None);
+        let mut rx_buf = [0u8; MAX_PACKET_SIZE];
+        let mut tx_buf = Vec::new();
+        let mut stats = Telemetry::default();
+        let mut pkt = Vec::new();
+
+        encode_packet(&Packet::DiscoverReq, &mut pkt);
+        client.send_to(&pkt, server_addr).unwrap();
+
+        let (len, src) = server_sock.recv_from(&mut rx_buf).unwrap();
+        handle_datagram(
+            &rx_buf[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_buf,
+            &mut stats,
+            21116,
+        );
+
+        let (len, _) = client.recv_from(&mut rx_buf).unwrap();
+        assert_eq!(
+            parse_packet(&rx_buf[..len]).unwrap(),
+            Packet::DiscoverAck { server_port: 21116 }
+        );
+    }
+
+    #[test]
+    fn test_full_rendezvous_punch_relay_and_disconnect() {
+        let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server_addr = server_sock.local_addr().unwrap();
+
+        let pc_host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        pc_host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let phone_ctrl = UdpSocket::bind("127.0.0.1:0").unwrap();
+        phone_ctrl.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let mut registry = PeerRegistry::new(None);
+        let mut rx_srv = [0u8; MAX_PACKET_SIZE];
+        let mut tx_srv = Vec::new();
+        let mut stats = Telemetry::default();
+
+        let host_token = [0xAAu8; 16];
+        let host_pass = [0x11u8; 32];
+        let mut pkt_buf = Vec::new();
+        encode_packet(
+            &Packet::RegisterReq {
+                token: host_token,
+                device_type: DeviceType::PcHost,
+                lan_addr: SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 50), 45000),
+                pass_hash: host_pass,
+            },
+            &mut pkt_buf,
+        );
+        pc_host.send_to(&pkt_buf, server_addr).unwrap();
+
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+
+        let mut rx_cli = [0u8; MAX_PACKET_SIZE];
+        let (len, _) = pc_host.recv_from(&mut rx_cli).unwrap();
+        let host_id = match parse_packet(&rx_cli[..len]).unwrap() {
+            Packet::RegisterAck { assigned_id, status, .. } => {
+                assert_eq!(status, 0);
+                assert!((100_000_000..=999_999_999).contains(&assigned_id));
+                assigned_id
+            }
+            other => panic!("Atteso RegisterAck, ricevuto {:?}", other),
+        };
+
+        let phone_token = [0xBBu8; 16];
+        encode_packet(
+            &Packet::RegisterReq {
+                token: phone_token,
+                device_type: DeviceType::MobileController,
+                lan_addr: SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 88), 51000),
+                pass_hash: [0u8; 32],
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+
+        let (len, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
+        let phone_id = match parse_packet(&rx_cli[..len]).unwrap() {
+            Packet::RegisterAck { assigned_id, .. } => assigned_id,
+            other => panic!("Atteso RegisterAck, ricevuto {:?}", other),
+        };
+        assert_ne!(host_id, phone_id);
+        assert_eq!(registry.online_breakdown(), (1, 1, 0));
+
+        // Password errata -> ConnectErr::InvalidPassword
+        encode_packet(
+            &Packet::ConnectReq {
+                source_id: phone_id,
+                target_id: host_id,
+                token: phone_token,
+                pass_hash: [0x99u8; 32],
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        let (len, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
+        assert_eq!(
+            parse_packet(&rx_cli[..len]).unwrap(),
+            Packet::ConnectErr {
+                target_id: host_id,
+                err_code: ConnectErrCode::InvalidPassword,
+            }
+        );
+
+        // Connessione valida -> PunchInit ad entrambi i peer
+        encode_packet(
+            &Packet::ConnectReq {
+                source_id: phone_id,
+                target_id: host_id,
+                token: phone_token,
+                pass_hash: host_pass,
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+
+        let mut rx_host = [0u8; MAX_PACKET_SIZE];
+        let mut rx_phone = [0u8; MAX_PACKET_SIZE];
+        let (len_h, _) = pc_host.recv_from(&mut rx_host).unwrap();
+        let host_punch = parse_packet(&rx_host[..len_h]).unwrap();
+        let (len_p, _) = phone_ctrl.recv_from(&mut rx_phone).unwrap();
+        let phone_punch = parse_packet(&rx_phone[..len_p]).unwrap();
+
+        let (conv_h, conv_p) = match (host_punch, phone_punch) {
+            (
+                Packet::PunchInit { peer_id: p1, conv_id: c1, role: r1, .. },
+                Packet::PunchInit { peer_id: p2, conv_id: c2, role: r2, .. },
+            ) => {
+                assert_eq!(p1, phone_id);
+                assert_eq!(p2, host_id);
+                assert_eq!(r1, PunchRole::Host);
+                assert_eq!(r2, PunchRole::Client);
+                (c1, c2)
+            }
+            other => panic!("PunchInit non validi: {:?}", other),
+        };
+        assert_eq!(conv_h, conv_p);
+
+        // Relay frame KCP simulato (VP9/AV1) dal PC Host al Telefono
+        let fake_kcp_vp9_chunk = b"KCP_HEADER_VP9_KEYFRAME_PAYLOAD_12345";
+        encode_packet(
+            &Packet::RelayKcpData {
+                source_id: host_id,
+                target_id: phone_id,
+                kcp_frame: fake_kcp_vp9_chunk,
+            },
+            &mut pkt_buf,
+        );
+        pc_host.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+
+        let (len_r, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
+        match parse_packet(&rx_cli[..len_r]).unwrap() {
+            Packet::RelayKcpData {
+                source_id,
+                target_id,
+                kcp_frame,
+            } => {
+                assert_eq!(source_id, host_id);
+                assert_eq!(target_id, phone_id);
+                assert_eq!(kcp_frame, fake_kcp_vp9_chunk);
+            }
+            other => panic!("Atteso RelayKcpData, ricevuto {:?}", other),
+        }
+
+        // Disconnessione -> inoltra DisconnectNotify e revoca il relay
+        encode_packet(
+            &Packet::DisconnectNotify {
+                source_id: phone_id,
+                target_id: host_id,
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+
+        let (len_d, _) = pc_host.recv_from(&mut rx_host).unwrap();
+        assert_eq!(
+            parse_packet(&rx_host[..len_d]).unwrap(),
+            Packet::DisconnectNotify {
+                source_id: phone_id,
+                target_id: host_id,
+            }
+        );
+
+        // Tentativo di relay dopo DisconnectNotify deve essere scartato
+        encode_packet(
+            &Packet::RelayKcpData {
+                source_id: host_id,
+                target_id: phone_id,
+                kcp_frame: fake_kcp_vp9_chunk,
+            },
+            &mut pkt_buf,
+        );
+        pc_host.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        let drops_before = stats.dropped_packets;
+        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        assert_eq!(stats.dropped_packets, drops_before + 1);
+    }
+}

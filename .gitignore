@@ -1,0 +1,37 @@
+# Build output
+build/
+.dart_tool/
+.pub-cache/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+
+# Rust
+rendezvous_server/target/
+
+# Compilati e file locali
+/rendezvous_server.exe
+/rendezvous_server/rendezvous_server.exe
+*.apk
+*.aab
+*.zip
+*.log
+*.err.log
+/rendezvous_registry.tsv
+/dist/
+/.freebuff/
+
+# File di build Android locali
+**/android/local.properties
+**/android/.gradle/
+**/android/.kotlin/
+**/android/captures/
+*.jks
+*.keystore
+key.properties
+
+# Database runtime del server
+rendezvous_registry.tsv

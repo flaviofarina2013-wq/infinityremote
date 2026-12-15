@@ -1,0 +1,1009 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../network/host_kcp_transport.dart';
+import '../network/udp_send_queue.dart';
+import '../network/udp_socket_tuning.dart';
+import '../protocol/rv_protocol.dart';
+import 'host_storage_service.dart';
+import 'phone_host_bridge.dart';
+
+enum PhoneHostState {
+  offline,
+  registering,
+  readyOnline,
+  punching,
+  connectedP2pLan,
+  connectedP2pWan,
+  connectedRelay,
+}
+
+/// Tag build mostrato nei log dell'host telefono.
+const String kPhoneHostBuildTag = 'v2.0.0 (2026-12-15) host telefono H.264';
+
+/// Telefono come dispositivo controllato: registrazione Rendez-Vous come host
+/// (devicePhoneHost), KCP con pacing/FEC, invio dei frame H.264 prodotti
+/// dall'encoder nativo e inoltro di tocchi/swipe/testo al servizio di
+/// accessibilità.
+class PhoneHostService extends ChangeNotifier {
+  final PhoneHostBridge _bridge = PhoneHostBridge();
+
+  RawDatagramSocket? _udpSocket;
+  UdpSendQueue? _sendQueue;
+  StreamSubscription<RawSocketEvent>? _socketSub;
+  StreamSubscription<PhoneHostEvent>? _eventSub;
+  Timer? _heartbeatTimer;
+  Timer? _statsTimer;
+  Timer? _punchTimer;
+  Completer<bool>? _registerAckCompleter;
+
+  Uint8List _deviceToken16 = Uint8List(16);
+  String serverHost = '127.0.0.1';
+  int serverPort = 21116;
+  InternetAddress? _resolvedServerIp;
+  String _password = '';
+
+  int? myDeviceId;
+  String myPublicEndpoint = '-';
+  String myLanIp = '0.0.0.0';
+  int onlinePeersCount = 0;
+  DateTime? _lastPongAt;
+  DateTime? sessionConnectedAt;
+
+  PhoneHostState state = PhoneHostState.offline;
+  String? statusError;
+  int? remotePeerId;
+  int? activeConvId;
+  InternetAddress? _peerDirectIp;
+  int? _peerDirectPort;
+  bool _useRelay = false;
+  HostKcpSession? _kcp;
+  bool _sessionEstablished = false;
+
+  bool capturing = false;
+  bool accessibilityEnabled = false;
+
+  int targetBitrateKbps = 3000;
+  int targetFps = 30;
+  int selectedCodec = RvProtocol.codecH264;
+
+  int _frameSeq = 0;
+  int _framesSentInWindow = 0;
+  int _bytesSentInWindow = 0;
+  double liveFps = 0.0;
+  double liveBitrateMbps = 0.0;
+  int liveRttMs = 0;
+  int _keyframeCount = 0;
+  int _videoWidth = 0;
+  int _videoHeight = 0;
+
+  bool _peerSupportsFec = false;
+  int _fecGroup = 0;
+  int _lastPktCount = 0;
+  int _lastRtxCount = 0;
+  DateTime _lastLossAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastKeyframeRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _dropUntilKeyframe = false;
+  int? _lastAckUna;
+  DateTime _lastAckAt = DateTime.now();
+  DateTime _lastInputBlockedLogAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  final List<String> logs = [];
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  String get formattedMyId => myDeviceId != null
+      ? RvProtocol.formatDeviceId(myDeviceId!)
+      : '--- --- ---';
+
+  String get formattedPeerId => remotePeerId != null
+      ? RvProtocol.formatDeviceId(remotePeerId!)
+      : '--- --- ---';
+
+  bool get isSessionConnected =>
+      state == PhoneHostState.connectedP2pLan ||
+      state == PhoneHostState.connectedP2pWan ||
+      state == PhoneHostState.connectedRelay;
+
+  bool get isRegistered => myDeviceId != null && _udpSocket != null;
+
+  void addLog(String message) {
+    final now = DateTime.now();
+    final ts =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    debugPrint('[HOST-PHONE $ts] $message');
+    logs.insert(0, '[$ts] $message');
+    if (logs.length > 80) logs.removeLast();
+    notifyListeners();
+  }
+
+  Future<void> initialize() async {
+    final cfg = await HostStorageService.load();
+    _deviceToken16 = cfg.deviceToken16;
+    serverHost = cfg.serverHost;
+    serverPort = cfg.serverPort;
+    _eventSub ??= _bridge.events.listen(_onNativeEvent);
+    addLog('Build $kPhoneHostBuildTag');
+    capturing = await _bridge.isCapturing();
+    accessibilityEnabled = await _bridge.isAccessibilityEnabled();
+    notifyListeners();
+  }
+
+  Uint8List _hashPassword(String password) {
+    if (password.trim().isEmpty) return Uint8List(32);
+    final digest = sha256.convert(utf8.encode(password.trim()));
+    return Uint8List.fromList(digest.bytes);
+  }
+
+  Future<InternetAddress> _detectLocalLanIp() async {
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      InternetAddress? best;
+      var bestScore = -100;
+      for (final iface in interfaces) {
+        final name = iface.name.toLowerCase();
+        final isVirtual =
+            name.contains('vethernet') ||
+            name.contains('vmware') ||
+            name.contains('virtualbox') ||
+            name.contains('vbox') ||
+            name.contains('hyper-v') ||
+            name.contains('wsl') ||
+            name.contains('docker') ||
+            name.contains('tailscale');
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          if (ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+          var score = 10;
+          if (ip.startsWith('192.168.')) {
+            score = 40;
+          } else if (ip.startsWith('10.')) {
+            score = 30;
+          } else if (ip.startsWith('172.')) {
+            final second = int.tryParse(ip.split('.').elementAt(1)) ?? 0;
+            score = second >= 16 && second <= 31 ? 20 : 5;
+          }
+          if (isVirtual) score -= 25;
+          if (score > bestScore) {
+            bestScore = score;
+            best = addr;
+          }
+        }
+      }
+      if (best != null) return best;
+    } catch (_) {}
+    return InternetAddress.loopbackIPv4;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Registrazione come host (telefono)
+  // ---------------------------------------------------------------------------
+
+  void _sendRegisterReq() {
+    final socket = _udpSocket;
+    final server = _resolvedServerIp;
+    if (socket == null || server == null) return;
+    final pkt = RvProtocol.encodeRegisterReq(
+      token16: _deviceToken16,
+      deviceType: RvProtocol.devicePhoneHost,
+      lanIp: myLanIp,
+      lanPort: socket.port,
+      passHash32: _hashPassword(_password),
+    );
+    _sendQueue?.send(pkt, server, serverPort);
+  }
+
+  Future<bool> startHost({
+    required String host,
+    required int port,
+    required String password,
+  }) async {
+    _closePeerSession(notifyRemote: false);
+    await _closeNetwork(keepLogs: true);
+    _password = password;
+    serverHost = host.trim().isEmpty ? '127.0.0.1' : host.trim();
+    serverPort = port > 0 ? port : 21116;
+    statusError = null;
+    state = PhoneHostState.registering;
+    notifyListeners();
+
+    final InternetAddress resolved;
+    try {
+      final addrs = await InternetAddress.lookup(
+        serverHost,
+        type: InternetAddressType.IPv4,
+      );
+      if (addrs.isEmpty) throw Exception('nessun IPv4');
+      resolved = addrs.first;
+    } catch (e) {
+      statusError = 'Impossibile risolvere il server $serverHost.';
+      state = PhoneHostState.offline;
+      addLog(statusError!);
+      notifyListeners();
+      return false;
+    }
+
+    final lanAddr = await _detectLocalLanIp();
+    myLanIp = lanAddr.address;
+    _resolvedServerIp = resolved.isLoopback && lanAddr.address != '127.0.0.1'
+        ? lanAddr
+        : resolved;
+
+    final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+    tuneUdpSocket(socket);
+    _udpSocket = socket;
+    _sendQueue = UdpSendQueue(socket);
+    _socketSub = socket.listen(
+      (event) {
+        if (event == RawSocketEvent.read) {
+          Datagram? dg;
+          while ((dg = socket.receive()) != null) {
+            _handleDatagram(dg!);
+          }
+        }
+      },
+      onError: (Object e) {
+        addLog('Errore socket UDP: $e');
+      },
+    );
+    addLog(
+      'Registrazione host telefono su ${_resolvedServerIp?.address ?? serverHost}:$serverPort '
+      '(socket UDP ${socket.port}, LAN $myLanIp)',
+    );
+
+    final completer = Completer<bool>();
+    _registerAckCompleter = completer;
+    var ok = false;
+    var attempt = 0;
+    final deadline = DateTime.now().add(const Duration(seconds: 6));
+    while (DateTime.now().isBefore(deadline) && identical(_udpSocket, socket)) {
+      attempt++;
+      _sendRegisterReq();
+      try {
+        ok = await completer.future.timeout(const Duration(milliseconds: 900));
+        break;
+      } on TimeoutException {
+        addLog(
+          'Nessuna RegisterAck da $serverHost:$serverPort (tentativo $attempt)',
+        );
+      }
+    }
+    _registerAckCompleter = null;
+    if (!ok) {
+      await _closeNetwork(keepLogs: true);
+      statusError =
+          'Server Rendez-Vous non raggiungibile su $serverHost:$serverPort. '
+          'Controlla che rendezvous_server sia avviato e il firewall UDP.';
+      state = PhoneHostState.offline;
+      addLog(statusError!);
+      notifyListeners();
+      return false;
+    }
+    _startTimers();
+    notifyListeners();
+    return true;
+  }
+
+  void _startTimers() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 18), (_) {
+      if (_udpSocket == null || _resolvedServerIp == null) return;
+      final stalePong =
+          _lastPongAt == null ||
+          DateTime.now().difference(_lastPongAt!).inSeconds > 45;
+      if (myDeviceId != null && !stalePong) {
+        final ping = RvProtocol.encodeHeartbeatPing(
+          deviceId: myDeviceId!,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        _sendQueue?.send(ping, _resolvedServerIp!, serverPort);
+      } else {
+        _sendRegisterReq();
+      }
+    });
+
+    _statsTimer?.cancel();
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      liveFps = _framesSentInWindow.toDouble();
+      liveBitrateMbps = (_bytesSentInWindow * 8.0) / 1000000.0;
+      liveRttMs = _kcp?.rttMs ?? 0;
+      _framesSentInWindow = 0;
+      _bytesSentInWindow = 0;
+      if (_kcp != null && _sessionEstablished) {
+        _updateAdaptiveFec();
+        _checkPeerAlive();
+        _sendClockSync();
+        debugPrint(
+          '[HOST-PHONE STATS] fps=${liveFps.toStringAsFixed(0)} '
+          'bitrate=${liveBitrateMbps.toStringAsFixed(2)}Mbps '
+          'video=${_videoWidth}x$_videoHeight rtt=${liveRttMs}ms '
+          'keys=$_keyframeCount q=${_kcp!.pendingSendSegments} '
+          'rtx=${_kcp!.packetsRetransmitted}',
+        );
+      }
+      notifyListeners();
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendez-Vous / KCP
+  // ---------------------------------------------------------------------------
+
+  void _handleDatagram(Datagram dg) {
+    final data = dg.data;
+    if (RvProtocol.isRvPacket(data)) {
+      final parsed = RvProtocol.parse(data);
+      if (parsed == null) return;
+      switch (parsed) {
+        case RegisterAckPacket ack:
+          if (ack.status == 0) {
+            myDeviceId = ack.assignedId;
+            _lastPongAt = DateTime.now();
+            myPublicEndpoint = '${ack.publicIp}:${ack.publicPort}';
+            final resolved = _resolvedServerIp;
+            if (resolved != null && dg.address.address != resolved.address) {
+              _resolvedServerIp = dg.address;
+              serverHost = dg.address.address;
+            }
+            if (state == PhoneHostState.registering ||
+                state == PhoneHostState.offline) {
+              state = PhoneHostState.readyOnline;
+            }
+            addLog('Host telefono registrato! ID: $formattedMyId | Pubblico: $myPublicEndpoint');
+            notifyListeners();
+            if (!(_registerAckCompleter?.isCompleted ?? true)) {
+              _registerAckCompleter?.complete(true);
+            }
+          } else {
+            statusError = 'Registrazione rifiutata dal server (status=${ack.status}).';
+            addLog(statusError!);
+            if (!(_registerAckCompleter?.isCompleted ?? true)) {
+              _registerAckCompleter?.complete(false);
+            }
+          }
+          break;
+
+        case HeartbeatPongPacket pong:
+          _lastPongAt = DateTime.now();
+          onlinePeersCount = pong.onlinePeersCount;
+          notifyListeners();
+          break;
+
+        case PunchInitPacket punch:
+          _onPunchInit(punch);
+          break;
+
+        case RelayOpenAckPacket relayAck:
+          if (relayAck.status == 0 && relayAck.peerId == remotePeerId) {
+            _useRelay = true;
+            if (!isSessionConnected) {
+              state = PhoneHostState.connectedRelay;
+              addLog(
+                'Canale KCP Relay attivato con ${RvProtocol.formatDeviceId(relayAck.peerId)}',
+              );
+              _onSessionEstablished();
+              notifyListeners();
+            }
+          }
+          break;
+
+        case RelayKcpDataPacket relayData:
+          if (relayData.sourceId == remotePeerId) {
+            _useRelay = true;
+            if (state == PhoneHostState.punching) {
+              state = PhoneHostState.connectedRelay;
+              _onSessionEstablished();
+              notifyListeners();
+            }
+            _kcp?.input(relayData.kcpFrame);
+          }
+          break;
+
+        case DisconnectNotifyPacket disc:
+          if (disc.sourceId == remotePeerId) {
+            addLog(
+              'Il controller ${RvProtocol.formatDeviceId(disc.sourceId)} ha chiuso la sessione.',
+            );
+            _closePeerSession(notifyRemote: false);
+          }
+          break;
+
+        case ConnectErrPacket _:
+        case DiscoverAckPacket _:
+          break;
+      }
+      return;
+    }
+
+    if (data.length >= HostKcpSession.headerSize && activeConvId != null) {
+      final bd = ByteData.sublistView(data);
+      final conv = bd.getUint32(0, Endian.little);
+      if (conv == activeConvId) {
+        _peerDirectIp = dg.address;
+        _peerDirectPort = dg.port;
+        _useRelay = false;
+        final isLan = _isPrivateIp(dg.address.address);
+        final targetState = isLan
+            ? PhoneHostState.connectedP2pLan
+            : PhoneHostState.connectedP2pWan;
+        if (state != targetState) {
+          state = targetState;
+          addLog(
+            'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN Hole-Punch"}) con ${dg.address.address}:${dg.port}',
+          );
+          _onSessionEstablished();
+          notifyListeners();
+        }
+        _kcp?.input(data);
+      }
+    }
+  }
+
+  bool _isPrivateIp(String ip) {
+    if (ip.startsWith('100.')) {
+      final second = int.tryParse(ip.split('.').elementAt(1)) ?? 0;
+      if (second >= 64 && second <= 127) return true;
+    }
+    return ip.startsWith('192.168.') ||
+        ip.startsWith('10.') ||
+        ip.startsWith('127.') ||
+        ip.startsWith('172.');
+  }
+
+  void _onPunchInit(PunchInitPacket punch) {
+    if (_kcp != null) _closePeerSession(notifyRemote: false);
+    remotePeerId = punch.peerId;
+    activeConvId = punch.convId;
+    _useRelay = false;
+    _sessionEstablished = false;
+    _dropUntilKeyframe = false;
+    _frameSeq = 0;
+    _keyframeCount = 0;
+    _peerSupportsFec = false;
+    _fecGroup = 0;
+    _lastPktCount = 0;
+    _lastRtxCount = 0;
+    state = PhoneHostState.punching;
+    addLog(
+      'Richiesta connessione da ${RvProtocol.formatDeviceId(punch.peerId)} | ConvID=${punch.convId}',
+    );
+
+    _kcp = HostKcpSession(
+      convId: punch.convId,
+      outputCallback: _sendKcpDatagram,
+      onMessageReceived: _handleAppMessage,
+      mtu: 1200,
+      intervalMs: 5,
+      fastResend: 2,
+      noCwnd: true,
+    );
+    _applySendBudget();
+    _applyFec();
+    _lastAckUna = null;
+    _lastAckAt = DateTime.now();
+
+    InternetAddress? peerLan;
+    InternetAddress? peerWan;
+    try {
+      if (punch.peerLanIp != '0.0.0.0' && punch.peerLanPort > 0) {
+        peerLan = InternetAddress(punch.peerLanIp);
+      }
+    } catch (_) {}
+    try {
+      if (punch.peerPublicIp != '0.0.0.0' && punch.peerPublicPort > 0) {
+        peerWan = InternetAddress(punch.peerPublicIp);
+      }
+    } catch (_) {}
+
+    int attempts = 0;
+    _punchTimer?.cancel();
+    _punchTimer = Timer.periodic(const Duration(milliseconds: 120), (timer) {
+      attempts++;
+      if (_udpSocket == null || activeConvId != punch.convId) {
+        timer.cancel();
+        return;
+      }
+      if (isSessionConnected) {
+        timer.cancel();
+        return;
+      }
+      final probe = ByteData(HostKcpSession.headerSize);
+      probe.setUint32(0, punch.convId, Endian.little);
+      probe.setUint8(4, HostKcpSession.cmdWask);
+      probe.setUint16(6, 512, Endian.little);
+      final bytes = probe.buffer.asUint8List();
+      if (peerLan != null) {
+        _sendQueue?.send(bytes, peerLan, punch.peerLanPort);
+      }
+      if (peerWan != null) {
+        _sendQueue?.send(bytes, peerWan, punch.peerPublicPort);
+      }
+      if (attempts >= 22) {
+        timer.cancel();
+        if (myDeviceId != null &&
+            remotePeerId != null &&
+            _resolvedServerIp != null) {
+          addLog('NAT simmetrico: passaggio automatico a KCP Relay...');
+          final req = RvProtocol.encodeRelayOpenReq(
+            sourceId: myDeviceId!,
+            targetId: remotePeerId!,
+            convId: punch.convId,
+          );
+          _sendQueue?.send(req, _resolvedServerIp!, serverPort);
+        }
+      }
+    });
+    notifyListeners();
+  }
+
+  void _applySendBudget() {
+    _kcp?.setSendBudget(targetBitrateKbps * 1000);
+  }
+
+  void _applyFec() {
+    _kcp?.fecGroupSize = _peerSupportsFec ? _fecGroup : 0;
+  }
+
+  void _updateAdaptiveFec() {
+    final kcp = _kcp;
+    if (kcp == null || !_peerSupportsFec) return;
+    final now = DateTime.now();
+    final dPkt = kcp.packetsSent - _lastPktCount;
+    final dRtx = kcp.packetsRetransmitted - _lastRtxCount;
+    _lastPktCount = kcp.packetsSent;
+    _lastRtxCount = kcp.packetsRetransmitted;
+    if (dRtx > 0) _lastLossAt = now;
+    var next = _fecGroup;
+    if (dRtx > 0 && dPkt > 0) {
+      next = dRtx * 100 > dPkt * 4 ? 4 : 8;
+    } else if (now.difference(_lastLossAt).inSeconds >= 12) {
+      next = 0;
+    }
+    if (next != _fecGroup) {
+      _fecGroup = next;
+      _applyFec();
+      addLog(
+        next == 0
+            ? 'FEC disattivata: rete stabile'
+            : 'FEC attiva (gruppo $next)',
+      );
+    }
+  }
+
+  void _sendKcpDatagram(Uint8List datagram) {
+    if (_udpSocket == null) return;
+    if (!_useRelay && _peerDirectIp != null && _peerDirectPort != null) {
+      _sendQueue?.send(datagram, _peerDirectIp!, _peerDirectPort!);
+    } else if (_useRelay &&
+        myDeviceId != null &&
+        remotePeerId != null &&
+        _resolvedServerIp != null) {
+      final wrapped = RvProtocol.encodeRelayKcpData(
+        sourceId: myDeviceId!,
+        targetId: remotePeerId!,
+        kcpFrame: datagram,
+      );
+      _sendQueue?.send(wrapped, _resolvedServerIp!, serverPort);
+    }
+  }
+
+  void _onSessionEstablished() {
+    if (_sessionEstablished) return;
+    _sessionEstablished = true;
+    sessionConnectedAt = DateTime.now();
+    addLog('Sessione stabilita con ${RvProtocol.formatDeviceId(remotePeerId ?? 0)}: avvio video H.264');
+    _sendClockSync();
+    if (capturing) {
+      unawaited(_bridge.setBitrate(targetBitrateKbps));
+      unawaited(_bridge.setStreaming(true));
+      _requestKeyframe(force: true);
+    } else {
+      addLog(
+        'ATTENZIONE: condivisione schermo non attiva. Attiva "Condividi schermo" per inviare il video.',
+      );
+    }
+    notifyListeners();
+  }
+
+  void _sendClockSync() {
+    final kcp = _kcp;
+    if (kcp == null) return;
+    kcp.send(
+      RvProtocol.encodeClockSync(DateTime.now().millisecondsSinceEpoch),
+    );
+  }
+
+  void _checkPeerAlive() {
+    final kcp = _kcp;
+    if (kcp == null) return;
+    final una = kcp.sendUna;
+    if (_lastAckUna != una) {
+      _lastAckUna = una;
+      _lastAckAt = DateTime.now();
+      return;
+    }
+    final stuck = kcp.pendingSendSegments > 0;
+    final elapsed = DateTime.now().difference(_lastAckAt);
+    if (stuck && kcp.remoteWindow != 0 && elapsed.inSeconds >= 15) {
+      addLog(
+        'Controller non risponde da ${elapsed.inSeconds}s: chiudo la sessione.',
+      );
+      _lastAckUna = null;
+      _closePeerSession(notifyRemote: false);
+    }
+  }
+
+  void _requestKeyframe({bool force = false}) {
+    if (_kcp == null) return;
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastKeyframeRequestAt).inMilliseconds < 250) {
+      return;
+    }
+    _lastKeyframeRequestAt = now;
+    unawaited(_bridge.requestKeyframe());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Messaggi applicativi dal controller
+  // ---------------------------------------------------------------------------
+
+  void _handleAppMessage(Uint8List msg) {
+    if (msg.isEmpty) return;
+    final bd = ByteData.sublistView(msg);
+    switch (msg[0]) {
+      case RvProtocol.msgInputEvent:
+        if (msg.length < 11) return;
+        if (!accessibilityEnabled) {
+          final now = DateTime.now();
+          if (now.difference(_lastInputBlockedLogAt).inSeconds >= 5) {
+            _lastInputBlockedLogAt = now;
+            addLog(
+              'Input dal controller ignorato: servizio di accessibilità non attivo.',
+            );
+          }
+          return;
+        }
+        final kind = bd.getUint8(1);
+        final xNorm = bd.getUint16(2, Endian.big);
+        final yNorm = bd.getUint16(4, Endian.big);
+        final code = bd.getInt32(6, Endian.big);
+        final modifiers = bd.getUint8(10);
+        var text = '';
+        if (kind == RvProtocol.inputTextUtf8 && msg.length >= 13) {
+          final len = bd.getUint16(11, Endian.big);
+          if (13 + len <= msg.length) {
+            text = utf8.decode(
+              msg.sublist(13, 13 + len),
+              allowMalformed: true,
+            );
+          }
+        }
+        unawaited(
+          _bridge.sendInput(
+            kind: kind,
+            xNorm: xNorm,
+            yNorm: yNorm,
+            code: code,
+            modifiers: modifiers,
+            text: text,
+          ),
+        );
+        break;
+
+      case RvProtocol.msgStreamControl:
+        if (msg.length < 6) return;
+        final action = bd.getUint8(1);
+        final value = bd.getInt32(2, Endian.big);
+        switch (action) {
+          case RvProtocol.ctrlRequestKeyframePli:
+            _requestKeyframe(force: true);
+            break;
+          case RvProtocol.ctrlSetCodecH264:
+          case RvProtocol.ctrlSetTargetBitrateKbps:
+            if (action == RvProtocol.ctrlSetTargetBitrateKbps) {
+              if (value >= 300 && value <= 20000) {
+                targetBitrateKbps = value.clamp(500, 6000);
+                _applySendBudget();
+                unawaited(_bridge.setBitrate(targetBitrateKbps));
+                addLog('Bitrate video impostato a $targetBitrateKbps kbps');
+              }
+            } else {
+              selectedCodec = RvProtocol.codecH264;
+            }
+            break;
+          case RvProtocol.ctrlSetCodecVp9:
+          case RvProtocol.ctrlSetCodecAv1:
+          case RvProtocol.ctrlSetCodecH265:
+            addLog(
+              'Codec richiesto non supportato dal telefono host: resta H.264.',
+            );
+            break;
+          case RvProtocol.ctrlSetTargetFps:
+            if (value >= 5 && value <= 60) {
+              targetFps = value.clamp(10, 30);
+            }
+            break;
+          case RvProtocol.ctrlSetFecGroup:
+            if (value >= 0 && value <= 16) {
+              _peerSupportsFec = value >= 2;
+              _fecGroup = 0;
+              _applyFec();
+              addLog(
+                _peerSupportsFec
+                    ? 'Il controller supporta il recupero FEC (gruppo $value)'
+                    : 'Il controller non supporta il recupero FEC',
+              );
+            }
+            break;
+          case RvProtocol.ctrlDecoderBusy:
+            break;
+        }
+        break;
+
+      case RvProtocol.msgClipboardSync:
+        final text = RvProtocol.parseClipboardSync(msg);
+        if (text != null && text.isNotEmpty) {
+          unawaited(_bridge.setClipboard(text));
+          addLog('Appunti ricevuti dal controller (${text.length} caratteri)');
+        }
+        break;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Video dal telefono
+  // ---------------------------------------------------------------------------
+
+  void _onNativeEvent(PhoneHostEvent event) {
+    switch (event.type) {
+      case 'frame':
+        final frame = event.frame;
+        if (frame != null) _handleVideoFrame(frame);
+        break;
+      case 'state':
+        final wasCapturing = capturing;
+        capturing = event.capturing;
+        if (capturing != wasCapturing) {
+          addLog(
+            capturing
+                ? 'Condivisione schermo attiva.'
+                : 'Condivisione schermo terminata.',
+          );
+        }
+        if (capturing && _sessionEstablished) {
+          unawaited(_bridge.setBitrate(targetBitrateKbps));
+          unawaited(_bridge.setStreaming(true));
+          _requestKeyframe(force: true);
+        }
+        notifyListeners();
+        break;
+      case 'error':
+        addLog('Cattura schermo: ${event.message ?? "errore"}');
+        capturing = false;
+        notifyListeners();
+        break;
+    }
+  }
+
+  void _handleVideoFrame(PhoneHostFrame frame) {
+    final kcp = _kcp;
+    if (kcp == null || !_sessionEstablished) return;
+    _videoWidth = frame.width;
+    _videoHeight = frame.height;
+    final seq = _frameSeq++;
+    if (_dropUntilKeyframe && !frame.keyframe) {
+      _requestKeyframe();
+      return;
+    }
+    final budgetBytes = (targetBitrateKbps * 1000 / 8 * 1.2)
+        .round()
+        .clamp(120000, 1200000);
+    if (!frame.keyframe && kcp.pendingSendBytes > budgetBytes) {
+      _dropUntilKeyframe = true;
+      _requestKeyframe();
+      return;
+    }
+    final ptsUs = frame.ptsUs > 0
+        ? frame.ptsUs
+        : DateTime.now().microsecondsSinceEpoch;
+    final appMsg = RvProtocol.encodeVideoFrame(
+      codec: RvProtocol.codecH264,
+      isKeyframe: frame.keyframe,
+      width: frame.width,
+      height: frame.height,
+      frameSeq: seq,
+      ptsUs: ptsUs,
+      payload: frame.bytes,
+    );
+    if (kcp.send(appMsg, keyframe: frame.keyframe, fec: true)) {
+      if (frame.keyframe) {
+        _dropUntilKeyframe = false;
+        _keyframeCount++;
+        debugPrint(
+          '[HOST-PHONE] keyframe seq=$seq ${frame.width}x${frame.height} '
+          '${(frame.bytes.length / 1024)}KB (${appMsg.length} B totali)',
+        );
+      }
+      _framesSentInWindow++;
+      _bytesSentInWindow += appMsg.length;
+    } else {
+      debugPrint(
+        '[HOST-PHONE] invio rifiutato: seq=$seq key=${frame.keyframe} '
+        'size=${appMsg.length} q=${kcp.pendingSendBytes}',
+      );
+      _dropUntilKeyframe = true;
+      _requestKeyframe(force: true);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Cattura schermo / accessibilità / chiusura
+  // ---------------------------------------------------------------------------
+
+  Future<bool> enableScreenCapture() async {
+    try {
+      final ok = await _bridge.requestCapture();
+      capturing = ok && await _bridge.isCapturing();
+      if (capturing) {
+        addLog('Condivisione schermo attiva.');
+        if (_sessionEstablished) {
+          unawaited(_bridge.setBitrate(targetBitrateKbps));
+          unawaited(_bridge.setStreaming(true));
+          _requestKeyframe(force: true);
+        }
+      }
+      notifyListeners();
+      return capturing;
+    } on PlatformException catch (e) {
+      if (e.code == 'CONSENT_DENIED') {
+        addLog('Permesso di condivisione schermo negato.');
+      } else {
+        addLog('Cattura schermo non avviata: ${e.message ?? e.code}');
+      }
+      capturing = false;
+      notifyListeners();
+      return false;
+    } catch (e) {
+      addLog('Cattura schermo non avviata: $e');
+      return false;
+    }
+  }
+
+  Future<void> disableScreenCapture() async {
+    await _bridge.stopCapture();
+    capturing = false;
+    unawaited(_bridge.setStreaming(false));
+    notifyListeners();
+  }
+
+  Future<void> openAccessibilitySettings() async {
+    await _bridge.openAccessibilitySettings();
+  }
+
+  Future<void> refreshPermissions() async {
+    try {
+      final cap = await _bridge.isCapturing();
+      final acc = await _bridge.isAccessibilityEnabled();
+      var changed = false;
+      if (cap != capturing) {
+        capturing = cap;
+        changed = true;
+        if (capturing && _sessionEstablished) {
+          unawaited(_bridge.setBitrate(targetBitrateKbps));
+          unawaited(_bridge.setStreaming(true));
+          _requestKeyframe(force: true);
+        }
+      }
+      if (acc != accessibilityEnabled) {
+        accessibilityEnabled = acc;
+        changed = true;
+      }
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  void disconnectActiveController() {
+    _closePeerSession(notifyRemote: true);
+  }
+
+  void _closePeerSession({required bool notifyRemote}) {
+    _punchTimer?.cancel();
+    _punchTimer = null;
+    unawaited(_bridge.setStreaming(false));
+    if (notifyRemote &&
+        myDeviceId != null &&
+        remotePeerId != null &&
+        _udpSocket != null &&
+        _resolvedServerIp != null) {
+      final disc = RvProtocol.encodeDisconnectNotify(
+        sourceId: myDeviceId!,
+        targetId: remotePeerId!,
+      );
+      _sendQueue?.send(disc, _resolvedServerIp!, serverPort);
+    }
+    _kcp?.dispose();
+    _kcp = null;
+    _lastAckUna = null;
+    _lastAckAt = DateTime.now();
+    remotePeerId = null;
+    activeConvId = null;
+    _peerDirectIp = null;
+    _peerDirectPort = null;
+    _useRelay = false;
+    _sessionEstablished = false;
+    _dropUntilKeyframe = false;
+    _peerSupportsFec = false;
+    _fecGroup = 0;
+    liveFps = 0;
+    liveBitrateMbps = 0;
+    liveRttMs = 0;
+    if (_udpSocket != null && myDeviceId != null) {
+      state = PhoneHostState.readyOnline;
+    } else if (_udpSocket == null) {
+      state = PhoneHostState.offline;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _closeNetwork({bool keepLogs = false}) async {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    _punchTimer?.cancel();
+    _punchTimer = null;
+    await _socketSub?.cancel();
+    _socketSub = null;
+    _sendQueue?.clear();
+    _sendQueue = null;
+    _udpSocket?.close();
+    _udpSocket = null;
+    _kcp?.dispose();
+    _kcp = null;
+    myDeviceId = null;
+    myPublicEndpoint = '-';
+    _lastPongAt = null;
+    _resolvedServerIp = null;
+    state = PhoneHostState.offline;
+    if (!keepLogs) notifyListeners();
+  }
+
+  Future<void> stopHost({bool silent = false}) async {
+    _closePeerSession(notifyRemote: true);
+    await _closeNetwork(keepLogs: true);
+    unawaited(_bridge.setStreaming(false));
+    try {
+      await _bridge.stopCapture();
+    } catch (_) {}
+    capturing = false;
+    if (!silent) {
+      addLog('Host telefono arrestato.');
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _closePeerSession(notifyRemote: true);
+    unawaited(_closeNetwork());
+    unawaited(_eventSub?.cancel());
+    unawaited(_bridge.setStreaming(false));
+    unawaited(_bridge.stopCapture());
+    super.dispose();
+  }
+}

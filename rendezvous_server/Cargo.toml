@@ -1,0 +1,11 @@
+[package]
+name = "rendezvous_server"
+version = "1.0.0"
+edition = "2021"
+description = "Server Rendez-Vous UDP ad alte prestazioni con Hole Punching KCP e Relay per InfinityRemote"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,1587 @@
+#include "controller_bridge.h"
+
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+namespace {
+
+const wchar_t kOverlayClass[] = L"InfinityRemoteControllerOverlay";
+
+std::wstring Utf8ToWstring(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(),
+                                      static_cast<int>(s.size()), nullptr, 0);
+  std::wstring out(static_cast<size_t>(len), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
+                      out.data(), len);
+  return out;
+}
+
+int GetIntArg(const flutter::EncodableMap& args, const char* key, int def) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) return def;
+  if (const auto* v = std::get_if<int32_t>(&it->second)) return *v;
+  if (const auto* v64 = std::get_if<int64_t>(&it->second)) {
+    return static_cast<int>(*v64);
+  }
+  return def;
+}
+
+int64_t GetInt64Arg(const flutter::EncodableMap& args, const char* key,
+                    int64_t def) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) return def;
+  if (const auto* v = std::get_if<int32_t>(&it->second)) return *v;
+  if (const auto* v64 = std::get_if<int64_t>(&it->second)) return *v64;
+  return def;
+}
+
+std::string GetStringArg(const flutter::EncodableMap& args, const char* key) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) return {};
+  if (const auto* s = std::get_if<std::string>(&it->second)) return *s;
+  return {};
+}
+
+const std::vector<uint8_t>* GetBytesArg(const flutter::EncodableMap& args,
+                                        const char* key) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) return nullptr;
+  return std::get_if<std::vector<uint8_t>>(&it->second);
+}
+
+double GetDoubleArg(const flutter::EncodableMap& args, const char* key,
+                    double def) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) return def;
+  if (const auto* v = std::get_if<double>(&it->second)) return *v;
+  if (const auto* v32 = std::get_if<int32_t>(&it->second)) return *v32;
+  if (const auto* v64 = std::get_if<int64_t>(&it->second)) {
+    return static_cast<double>(*v64);
+  }
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Disegno della barra in alto (GDI): stessa forma della barra dell'app
+// telefono, ispirata alla toolbar delle sessioni remote di RustDesk.
+// ---------------------------------------------------------------------------
+
+struct BarFonts {
+  HFONT chip = nullptr;
+  HFONT stats = nullptr;
+  HFONT icons = nullptr;
+  HFONT btn = nullptr;
+};
+
+HFONT MakeUiFont(int height, int weight, const wchar_t* face) {
+  return CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+BarFonts CreateBarFonts() {
+  BarFonts f;
+  f.chip = MakeUiFont(-13, FW_SEMIBOLD, L"Segoe UI");
+  f.stats = MakeUiFont(-12, FW_NORMAL, L"Consolas");
+  f.icons = MakeUiFont(-16, FW_NORMAL, L"Segoe MDL2 Assets");
+  f.btn = MakeUiFont(-12, FW_SEMIBOLD, L"Segoe UI");
+  return f;
+}
+
+void DeleteBarFonts(BarFonts& f) {
+  if (f.chip) DeleteObject(f.chip);
+  if (f.stats) DeleteObject(f.stats);
+  if (f.icons) DeleteObject(f.icons);
+  if (f.btn) DeleteObject(f.btn);
+  f = BarFonts{};
+}
+
+COLORREF HudLevelColor(int level) {
+  switch (level) {
+    case 1:
+      return RGB(74, 222, 128);  // ok / verde
+    case 2:
+      return RGB(250, 204, 21);  // attesa / giallo
+    case 3:
+      return RGB(248, 113, 113);  // errore / rosso
+    default:
+      return RGB(96, 165, 250);  // info / blu
+  }
+}
+
+void FillRoundedRect(HDC hdc, const RECT& r, int radius, COLORREF fill,
+                     COLORREF border) {
+  HBRUSH br = CreateSolidBrush(fill);
+  HPEN pen = CreatePen(PS_SOLID, 1, border);
+  HGDIOBJ ob = SelectObject(hdc, br);
+  HGDIOBJ op = SelectObject(hdc, pen);
+  RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+  SelectObject(hdc, op);
+  SelectObject(hdc, ob);
+  DeleteObject(pen);
+  DeleteObject(br);
+}
+
+// Header IVF (32 byte) per i codec VP9/AV1: il protocollo trasporta i frame
+// IVF senza intestazione, ffmpeg invece vuole un contenitore IVF su pipe.
+std::vector<uint8_t> MakeIvfHeader(int codec, int width, int height) {
+  std::vector<uint8_t> h(32, 0);
+  h[0] = 'D';
+  h[1] = 'K';
+  h[2] = 'I';
+  h[3] = 'F';
+  h[6] = 32;  // header size = 32 (LE)
+  if (codec == 1) {  // VP9
+    h[8] = 'V';
+    h[9] = 'P';
+    h[10] = '9';
+    h[11] = '0';
+  } else {  // AV1
+    h[8] = 'A';
+    h[9] = 'V';
+    h[10] = '0';
+    h[11] = '1';
+  }
+  h[12] = static_cast<uint8_t>(width & 0xFF);
+  h[13] = static_cast<uint8_t>((width >> 8) & 0xFF);
+  h[14] = static_cast<uint8_t>(height & 0xFF);
+  h[15] = static_cast<uint8_t>((height >> 8) & 0xFF);
+  // timebase: 1 / 1.000.000 (timestamp in microsecondi)
+  h[16] = 0x40;
+  h[17] = 0x42;
+  h[18] = 0x0F;
+  h[19] = 0x00;
+  h[20] = 0x01;
+  return h;
+}
+
+void AppendIvfFrameHeader(std::vector<uint8_t>& out, uint32_t size,
+                          uint64_t pts_us) {
+  out.push_back(static_cast<uint8_t>(size & 0xFF));
+  out.push_back(static_cast<uint8_t>((size >> 8) & 0xFF));
+  out.push_back(static_cast<uint8_t>((size >> 16) & 0xFF));
+  out.push_back(static_cast<uint8_t>((size >> 24) & 0xFF));
+  for (int i = 0; i < 8; ++i) {
+    out.push_back(static_cast<uint8_t>((pts_us >> (i * 8)) & 0xFF));
+  }
+}
+
+void CloseProcessHandles(PROCESS_INFORMATION* proc) {
+  if (proc->hProcess) {
+    CloseHandle(proc->hProcess);
+    proc->hProcess = nullptr;
+  }
+  if (proc->hThread) {
+    CloseHandle(proc->hThread);
+    proc->hThread = nullptr;
+  }
+  proc->dwProcessId = 0;
+  proc->dwThreadId = 0;
+}
+
+bool SpawnFfmpeg(const std::string& ffmpeg_path, const std::wstring& args,
+                 HANDLE* stdin_w, HANDLE* stdout_r, DWORD stdin_buffer,
+                 PROCESS_INFORMATION* proc, std::string* error) {
+  if (ffmpeg_path.empty()) {
+    if (error) *error = "ffmpeg non trovato";
+    return false;
+  }
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE in_r = nullptr;
+  HANDLE out_w = nullptr;
+  if (!CreatePipe(&in_r, stdin_w, &sa, stdin_buffer)) {
+    if (error) *error = "CreatePipe(stdin)";
+    return false;
+  }
+  SetHandleInformation(*stdin_w, HANDLE_FLAG_INHERIT, 0);
+  if (!CreatePipe(stdout_r, &out_w, &sa, 0)) {
+    CloseHandle(in_r);
+    CloseHandle(*stdin_w);
+    *stdin_w = nullptr;
+    if (error) *error = "CreatePipe(stdout)";
+    return false;
+  }
+  SetHandleInformation(*stdout_r, HANDLE_FLAG_INHERIT, 0);
+
+  HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           OPEN_EXISTING, 0, nullptr);
+  const std::wstring full =
+      L"\"" + Utf8ToWstring(ffmpeg_path) + L"\" " + args;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdInput = in_r;
+  si.hStdOutput = out_w;
+  si.hStdError = nul ? nul : GetStdHandle(STD_ERROR_HANDLE);
+
+  std::wstring mutable_cmd = full;
+  const BOOL ok = CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr,
+                                 TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
+                                 proc);
+  CloseHandle(in_r);
+  CloseHandle(out_w);
+  if (nul) CloseHandle(nul);
+  if (!ok) {
+    CloseHandle(*stdin_w);
+    *stdin_w = nullptr;
+    CloseHandle(*stdout_r);
+    *stdout_r = nullptr;
+    if (error) *error = "CreateProcess(ffmpeg) fallita";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+ControllerBridge::ControllerBridge(flutter::BinaryMessenger* messenger,
+                                   HWND parent)
+    : parent_(parent) {
+  channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      messenger, "com.remotecontrol/controller_bridge",
+      &flutter::StandardMethodCodec::GetInstance());
+  channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        this->HandleMethodCall(call, std::move(result));
+      });
+}
+
+ControllerBridge::~ControllerBridge() {
+  StopSession();
+  DestroyOverlay();
+}
+
+void ControllerBridge::HandleMethodCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const std::string& method = call.method_name();
+  const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+
+  if (method == "startSession") {
+    const std::string ffmpeg = args ? GetStringArg(*args, "ffmpegPath") : "";
+    StartSession(ffmpeg);
+    result->Success(flutter::EncodableValue(session_active_.load()));
+    return;
+  }
+
+  if (method == "stopSession") {
+    StopSession();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "updateHud") {
+    if (args) SetHud(*args);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "pushVideoFrame") {
+    if (!args || !session_active_.load()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    const auto* bytes = GetBytesArg(*args, "bytes");
+    if (!bytes || bytes->empty()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    const int codec = GetIntArg(*args, "codec", 3);
+    const int width = GetIntArg(*args, "width", 0);
+    const int height = GetIntArg(*args, "height", 0);
+    const int64_t pts_us = GetInt64Arg(*args, "ptsUs", 0);
+    if (width <= 0 || height <= 0) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+
+    std::lock_guard<std::mutex> vlock(video_mutex_);
+    if (!video_running_ || codec != video_codec_ || width != video_w_ ||
+        height != video_h_) {
+      if (!StartVideoDecoder(codec, width, height)) {
+        result->Success(flutter::EncodableValue(false));
+        return;
+      }
+    }
+    std::vector<uint8_t> job;
+    const bool ivf = (codec == 1 || codec == 2);
+    job.reserve(bytes->size() + (ivf ? 12 : 0));
+    if (ivf) {
+      AppendIvfFrameHeader(job, static_cast<uint32_t>(bytes->size()),
+                           static_cast<uint64_t>(pts_us));
+    }
+    job.insert(job.end(), bytes->begin(), bytes->end());
+    {
+      std::lock_guard<std::mutex> qlock(video_queue_mutex_);
+      video_queue_.push_back(std::move(job));
+    }
+    video_queue_cv_.notify_one();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "pushAudioFrame") {
+    if (!args || !session_active_.load() || !audio_running_.load()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    const auto* bytes = GetBytesArg(*args, "bytes");
+    if (!bytes || bytes->empty()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> qlock(audio_queue_mutex_);
+      audio_queue_.emplace_back(bytes->begin(), bytes->end());
+    }
+    audio_queue_cv_.notify_one();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "getStats") {
+    flutter::EncodableMap map;
+    map[flutter::EncodableValue("decoded")] = flutter::EncodableValue(
+        static_cast<int64_t>(decoded_frames_.load()));
+    map[flutter::EncodableValue("width")] =
+        flutter::EncodableValue(frame_w_.load());
+    map[flutter::EncodableValue("height")] =
+        flutter::EncodableValue(frame_h_.load());
+    map[flutter::EncodableValue("audio")] =
+        flutter::EncodableValue(audio_running_.load());
+    map[flutter::EncodableValue("active")] =
+        flutter::EncodableValue(session_active_.load());
+    result->Success(flutter::EncodableValue(std::move(map)));
+    return;
+  }
+
+  if (method == "isActive") {
+    result->Success(flutter::EncodableValue(session_active_.load()));
+    return;
+  }
+
+  result->NotImplemented();
+}
+
+// ---------------------------------------------------------------------------
+// Sessione
+// ---------------------------------------------------------------------------
+
+void ControllerBridge::StartSession(const std::string& ffmpeg_path) {
+  // Riusa l'overlay se esiste già: distruggerlo e ricrearlo a ogni
+  // riconnessione faceva lampeggiare la finestra ("si apre e si chiude").
+  const bool reuse = overlay_ && IsWindow(overlay_);
+  if (reuse) {
+    ReleaseKeysAndButtons();
+    {
+      std::lock_guard<std::mutex> lock(audio_mutex_);
+      StopAudioDecoder();
+      StartAudioDecoder();
+    }
+    {
+      std::lock_guard<std::mutex> lock(video_mutex_);
+      StopVideoDecoder(false);
+    }
+  } else {
+    StopSession();
+    DestroyOverlay();
+  }
+  ffmpeg_path_ = ffmpeg_path;
+  session_active_ = true;
+  decoded_frames_ = 0;
+  // Ogni nuova sessione riparte con la barra in alto visibile.
+  bar_visible_ = true;
+  settings_open_ = false;
+  hud_expanded_ = false;
+  bar_swallow_up_ = false;
+  {
+    std::lock_guard<std::mutex> lock(hud_mutex_);
+    hud_badge_ = L"CONNESSIONE...";
+    hud_codec_.clear();
+    hud_level_ = 2;
+    hud_fps_ = 0;
+    hud_rtt_ms_ = 0;
+    hud_bitrate_mbps_ = 0;
+    hud_latency_ms_ = 0;
+    hud_drop_ = 0;
+  }
+  CreateOverlay();
+  if (!reuse) {
+    std::lock_guard<std::mutex> lock(audio_mutex_);
+    StartAudioDecoder();
+  }
+  if (overlay_) {
+    LayoutOverlay();
+    SetFocus(overlay_);
+    InvalidateRect(overlay_, nullptr, FALSE);
+  }
+}
+
+void ControllerBridge::StopSession() {
+  ReleaseKeysAndButtons();
+  session_active_ = false;
+  {
+    std::lock_guard<std::mutex> lock(audio_mutex_);
+    StopAudioDecoder();
+  }
+  {
+    std::lock_guard<std::mutex> lock(video_mutex_);
+    StopVideoDecoder(true);
+  }
+  // Nasconde l'overlay invece di distruggerlo: niente sfarfallio alla
+  // riconnessione, e l'ultimo frame resta pronto dietro la UI.
+  if (overlay_ && IsWindow(overlay_)) {
+    ShowWindow(overlay_, SW_HIDE);
+  }
+  if (parent_) {
+    HWND child = GetWindow(parent_, GW_CHILD);
+    while (child) {
+      if (child != overlay_ && IsWindowVisible(child)) {
+        SetFocus(child);
+        break;
+      }
+      child = GetWindow(child, GW_HWNDNEXT);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Barra in alto
+// ---------------------------------------------------------------------------
+
+void ControllerBridge::SetHud(const flutter::EncodableMap& args) {
+  {
+    std::lock_guard<std::mutex> lock(hud_mutex_);
+    const std::string badge = GetStringArg(args, "badge");
+    const std::string codec = GetStringArg(args, "codec");
+    if (!badge.empty()) hud_badge_ = Utf8ToWstring(badge);
+    hud_codec_ = Utf8ToWstring(codec);
+    hud_level_ = GetIntArg(args, "level", 0);
+    hud_fps_ = GetDoubleArg(args, "fps", 0);
+    hud_rtt_ms_ = GetDoubleArg(args, "rttMs", 0);
+    hud_bitrate_mbps_ = GetDoubleArg(args, "bitrateMbps", 0);
+    hud_latency_ms_ = GetDoubleArg(args, "latencyMs", 0);
+    hud_drop_ = GetDoubleArg(args, "droppedFps", 0);
+    hud_target_fps_ = GetIntArg(args, "targetFps", 60);
+    hud_target_kbps_ = GetIntArg(args, "targetKbps", 8000);
+  }
+  if (overlay_ && IsWindow(overlay_)) {
+    PostMessage(overlay_, kMsgRedraw, 0, 0);
+  }
+}
+
+void ControllerBridge::InvalidateOverlay() {
+  if (overlay_ && IsWindow(overlay_)) {
+    InvalidateRect(overlay_, nullptr, FALSE);
+  }
+}
+
+ControllerBridge::BarLayout ControllerBridge::ComputeBarLayout(HDC hdc, int cw,
+                                                               int ch) const {
+  (void)ch;
+  BarLayout L;
+  if (!session_active_.load()) return L;
+  if (!bar_visible_) {
+    L.show_button = true;
+    L.show_btn = RECT{cw - 12 - 42, 10, cw - 12, 44};
+    return L;
+  }
+  std::wstring badge;
+  std::wstring codec;
+  double fps = 0, rtt = 0, mbps = 0, drop = 0;
+  {
+    std::lock_guard<std::mutex> lock(hud_mutex_);
+    badge = hud_badge_;
+    codec = hud_codec_;
+    fps = hud_fps_;
+    rtt = hud_rtt_ms_;
+    mbps = hud_bitrate_mbps_;
+    drop = hud_drop_;
+  }
+  std::wstring badge_text = badge;
+  if (!codec.empty()) badge_text += L" · " + codec;
+  wchar_t stats[160];
+  if (hud_expanded_) {
+    swprintf_s(stats, L"%.1f Mbps · RX %.0f/s · drop %.0f/s · %.0f ms", mbps,
+               fps, drop, rtt);
+  } else {
+    swprintf_s(stats, L"%.0f fps · %.0f ms", fps, rtt);
+  }
+  const int top = 10;
+  const int bar_h = 44;
+  const int btn = 32;
+  const int pad = 6;
+  const int gap = 4;
+  const int cy = top + bar_h / 2;
+  BarFonts f = CreateBarFonts();
+  SIZE chip_sz{}, stats_sz{}, close_sz{};
+  HGDIOBJ old = SelectObject(hdc, f.chip);
+  GetTextExtentPoint32W(hdc, badge_text.c_str(),
+                        static_cast<int>(badge_text.size()), &chip_sz);
+  SelectObject(hdc, f.stats);
+  GetTextExtentPoint32W(hdc, stats, static_cast<int>(wcslen(stats)),
+                        &stats_sz);
+  SelectObject(hdc, f.btn);
+  GetTextExtentPoint32W(hdc, L"Chiudi", 6, &close_sz);
+  SelectObject(hdc, old);
+  DeleteBarFonts(f);
+
+  const int chip_w = 10 + 8 + 6 + chip_sz.cx + 10;
+  const int close_w = (std::max)(60, static_cast<int>(close_sz.cx) + 24);
+  int total = pad + chip_w + 10 + stats_sz.cx + 8 + btn + gap + btn + gap +
+              close_w + pad;
+  const int max_total = (std::max)(240, cw - 20);
+  if (total > max_total) total = max_total;
+  const int left = (std::max)(10, (cw - total) / 2);
+  const int right = (std::min)(cw - 10, left + total);
+  L.has_bar = true;
+  L.bar = RECT{left, top, right, top + bar_h};
+  const int x = left + pad;
+  L.chip = RECT{x, cy - 16, x + chip_w, cy + 16};
+  L.btn_close = RECT{right - pad - close_w, cy - 16, right - pad, cy + 16};
+  L.btn_hide =
+      RECT{L.btn_close.left - gap - btn, cy - 16, L.btn_close.left - gap,
+           cy + 16};
+  L.btn_settings =
+      RECT{L.btn_hide.left - gap - btn, cy - 16, L.btn_hide.left - gap,
+           cy + 16};
+  L.stats = RECT{L.chip.right + 10, top,
+                 (std::max)(L.chip.right + 10, L.btn_settings.left - 8),
+                 top + bar_h};
+  if (settings_open_) {
+    L.panel_open = true;
+    const int pw = 300;
+    const int ph = 132;
+    const int pl = (std::max)(10, right - pw);
+    L.panel = RECT{pl, L.bar.bottom + 6, pl + pw, L.bar.bottom + 6 + ph};
+  }
+  return L;
+}
+
+bool ControllerBridge::HandleBarClick(int x, int y) {
+  if (!overlay_ || !session_active_.load()) return false;
+  RECT rc{};
+  GetClientRect(overlay_, &rc);
+  const int cw = (std::max)(1L, rc.right - rc.left);
+  const int ch = (std::max)(1L, rc.bottom - rc.top);
+  HDC hdc = GetDC(overlay_);
+  if (!hdc) return false;
+  BarLayout L = ComputeBarLayout(hdc, cw, ch);
+  ReleaseDC(overlay_, hdc);
+  const POINT pt{x, y};
+  if (L.show_button) {
+    if (PtInRect(&L.show_btn, pt)) {
+      bar_visible_ = true;
+      settings_open_ = false;
+      InvalidateOverlay();
+      return true;
+    }
+    if (settings_open_) {
+      settings_open_ = false;
+      InvalidateOverlay();
+      return true;
+    }
+    return false;
+  }
+  if (L.panel_open && PtInRect(&L.panel, pt)) return true;
+  if (L.has_bar && PtInRect(&L.bar, pt)) {
+    if (PtInRect(&L.btn_close, pt)) {
+      ReleaseKeysAndButtons();
+      if (channel_) channel_->InvokeMethod("onDisconnectRequested", nullptr);
+      return true;
+    }
+    if (PtInRect(&L.btn_settings, pt)) {
+      settings_open_ = !settings_open_;
+    } else if (PtInRect(&L.btn_hide, pt)) {
+      bar_visible_ = false;
+      settings_open_ = false;
+    } else {
+      //Come sul telefono: toccando la barra si passa ai dati estesi.
+      hud_expanded_ = !hud_expanded_;
+    }
+    InvalidateOverlay();
+    return true;
+  }
+  if (settings_open_) {
+    settings_open_ = false;
+    InvalidateOverlay();
+    return true;
+  }
+  return false;
+}
+
+bool ControllerBridge::IsPointOverUi(int x, int y) const {
+  if (!overlay_ || !session_active_.load()) return false;
+  RECT rc{};
+  GetClientRect(overlay_, &rc);
+  const int cw = (std::max)(1L, rc.right - rc.left);
+  const int ch = (std::max)(1L, rc.bottom - rc.top);
+  HDC hdc = GetDC(overlay_);
+  if (!hdc) return false;
+  BarLayout L = ComputeBarLayout(hdc, cw, ch);
+  ReleaseDC(overlay_, hdc);
+  const POINT pt{x, y};
+  if (L.show_button && PtInRect(&L.show_btn, pt)) return true;
+  if (L.has_bar && PtInRect(&L.bar, pt)) return true;
+  if (L.panel_open && PtInRect(&L.panel, pt)) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Video
+// ---------------------------------------------------------------------------
+
+bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
+  // Non cancella l'ultimo frame: evitiamo lo schermo nero durante i riavvii
+  // del decoder (cambio codec, keyframe, riconnessione).
+  StopVideoDecoder(false);
+  if (ffmpeg_path_.empty() || width <= 0 || height <= 0) return false;
+
+  const bool ivf = (codec == 1 || codec == 2);
+  std::wstring fmt = L"h264";
+  if (codec == 4) {
+    fmt = L"hevc";
+  } else if (ivf) {
+    fmt = L"ivf";
+  }
+  // Niente -fflags nobuffer: con FFmpeg 8.x sul demuxer H.264 da pipe
+  // causa 0 frame in uscita. -probesize 32 -analyzeduration 0 evitano che
+  // l'analisi dell'input resti in attesa su stream lenti (telefono con
+  // schermo quasi fermo); -flags low_delay tiene bassa la latenza.
+  const std::wstring args =
+      L"-hide_banner -loglevel error -probesize 32 -analyzeduration 0 "
+      L"-flags low_delay -f " +
+      fmt +
+      L" -i pipe:0 -an -sn -dn -vf format=bgra -fps_mode passthrough "
+      L"-pix_fmt bgra -flush_packets 1 -f rawvideo pipe:1";
+
+  std::string err;
+  if (!SpawnFfmpeg(ffmpeg_path_, args, &video_stdin_, &video_stdout_,
+                   1 << 20, &video_proc_, &err)) {
+    return false;
+  }
+
+  video_codec_ = codec;
+  video_w_ = width;
+  video_h_ = height;
+  {
+    std::lock_guard<std::mutex> lock(video_queue_mutex_);
+    video_queue_.clear();
+  }
+  video_accum_.clear();
+  decoded_frames_ = 0;
+
+  if (ivf) {
+    std::lock_guard<std::mutex> lock(video_queue_mutex_);
+    video_queue_.push_back(MakeIvfHeader(codec, width, height));
+  }
+  video_running_ = true;
+  video_writer_thread_ = std::thread(&ControllerBridge::VideoWriterLoop, this);
+  video_reader_thread_ = std::thread(&ControllerBridge::VideoReaderLoop, this);
+  if (overlay_) InvalidateRect(overlay_, nullptr, FALSE);
+  return true;
+}
+
+void ControllerBridge::StopVideoDecoder(bool clear_frame) {
+  video_running_ = false;
+  video_queue_cv_.notify_all();
+  if (video_proc_.hProcess) {
+    TerminateProcess(video_proc_.hProcess, 0);
+  }
+  if (video_writer_thread_.joinable()) video_writer_thread_.join();
+  if (video_reader_thread_.joinable()) video_reader_thread_.join();
+  if (video_stdin_) {
+    CloseHandle(video_stdin_);
+    video_stdin_ = nullptr;
+  }
+  if (video_stdout_) {
+    CloseHandle(video_stdout_);
+    video_stdout_ = nullptr;
+  }
+  CloseProcessHandles(&video_proc_);
+  {
+    std::lock_guard<std::mutex> lock(video_queue_mutex_);
+    video_queue_.clear();
+  }
+  video_accum_.clear();
+  if (clear_frame) {
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    latest_frame_.clear();
+    has_frame_ = false;
+    frame_w_ = 0;
+    frame_h_ = 0;
+  }
+}
+
+void ControllerBridge::VideoWriterLoop() {
+  while (video_running_.load()) {
+    std::vector<uint8_t> job;
+    {
+      std::unique_lock<std::mutex> lock(video_queue_mutex_);
+      video_queue_cv_.wait(lock, [this] {
+        return !video_queue_.empty() || !video_running_.load();
+      });
+      if (!video_running_.load()) break;
+      job = std::move(video_queue_.front());
+      video_queue_.pop_front();
+    }
+    if (!video_stdin_) {
+      // Decoder morto: azzero il flag così il prossimo frame lo riavvia.
+      video_running_ = false;
+      break;
+    }
+    size_t offset = 0;
+    bool failed = false;
+    while (offset < job.size()) {
+      DWORD written = 0;
+      const DWORD chunk =
+          static_cast<DWORD>(std::min<size_t>(job.size() - offset, 1 << 20));
+      if (!WriteFile(video_stdin_, job.data() + offset, chunk, &written,
+                     nullptr) ||
+          written == 0) {
+        failed = true;
+        break;
+      }
+      offset += written;
+    }
+    if (failed) {
+      video_running_ = false;
+      break;
+    }
+  }
+}
+
+void ControllerBridge::VideoReaderLoop() {
+  const int fw = video_w_;
+  const int fh = video_h_;
+  const size_t frame_bytes =
+      static_cast<size_t>(fw) * static_cast<size_t>(fh) * 4;
+  if (frame_bytes == 0) {
+    video_running_ = false;
+    return;
+  }
+  std::vector<uint8_t> chunk(1 << 18);
+  while (video_running_.load()) {
+    DWORD read = 0;
+    if (!video_stdout_) {
+      video_running_ = false;
+      break;
+    }
+    if (!ReadFile(video_stdout_, chunk.data(), static_cast<DWORD>(chunk.size()),
+                  &read, nullptr) ||
+        read == 0) {
+      video_running_ = false;
+      break;
+    }
+    video_accum_.insert(video_accum_.end(), chunk.begin(), chunk.begin() + read);
+    if (video_accum_.size() < frame_bytes) continue;
+
+    // Se in un solo read sono arrivati più frame, teniamo solo l'ultimo
+    // completo: gli altri sarebbero già vecchi (latenza minima).
+    const size_t complete = video_accum_.size() / frame_bytes;
+    const size_t last_offset = (complete - 1) * frame_bytes;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      latest_frame_.assign(video_accum_.begin() + last_offset,
+                           video_accum_.begin() + last_offset + frame_bytes);
+      has_frame_ = true;
+      frame_w_ = fw;
+      frame_h_ = fh;
+    }
+    decoded_frames_++;
+    video_accum_.erase(video_accum_.begin(),
+                       video_accum_.begin() + complete * frame_bytes);
+    if (overlay_ && IsWindow(overlay_)) {
+      PostMessage(overlay_, kMsgRedraw, 0, 0);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Audio
+// ---------------------------------------------------------------------------
+
+bool ControllerBridge::StartAudioDecoder() {
+  StopAudioDecoder();
+  if (ffmpeg_path_.empty()) return false;
+
+  const std::wstring args =
+      L"-hide_banner -loglevel error -f aac -i pipe:0 -vn -f s16le -ac 2 "
+      L"-ar 48000 -flush_packets 1 pipe:1";
+  std::string err;
+  if (!SpawnFfmpeg(ffmpeg_path_, args, &audio_stdin_, &audio_stdout_, 1 << 18,
+                   &audio_proc_, &err)) {
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    audio_queue_.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    pcm_ring_.clear();
+  }
+  if (!OpenWaveOut()) {
+    TerminateProcess(audio_proc_.hProcess, 0);
+    if (audio_stdin_) {
+      CloseHandle(audio_stdin_);
+      audio_stdin_ = nullptr;
+    }
+    if (audio_stdout_) {
+      CloseHandle(audio_stdout_);
+      audio_stdout_ = nullptr;
+    }
+    CloseProcessHandles(&audio_proc_);
+    return false;
+  }
+  audio_running_ = true;
+  audio_writer_thread_ = std::thread(&ControllerBridge::AudioWriterLoop, this);
+  audio_reader_thread_ = std::thread(&ControllerBridge::AudioReaderLoop, this);
+  audio_play_thread_ = std::thread(&ControllerBridge::AudioPlayLoop, this);
+  return true;
+}
+
+void ControllerBridge::StopAudioDecoder() {
+  audio_running_ = false;
+  audio_queue_cv_.notify_all();
+  if (audio_proc_.hProcess) {
+    TerminateProcess(audio_proc_.hProcess, 0);
+  }
+  if (audio_writer_thread_.joinable()) audio_writer_thread_.join();
+  if (audio_reader_thread_.joinable()) audio_reader_thread_.join();
+  if (audio_play_thread_.joinable()) audio_play_thread_.join();
+  CloseWaveOut();
+  if (audio_stdin_) {
+    CloseHandle(audio_stdin_);
+    audio_stdin_ = nullptr;
+  }
+  if (audio_stdout_) {
+    CloseHandle(audio_stdout_);
+    audio_stdout_ = nullptr;
+  }
+  CloseProcessHandles(&audio_proc_);
+  {
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    audio_queue_.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    pcm_ring_.clear();
+  }
+}
+
+void ControllerBridge::AudioWriterLoop() {
+  while (audio_running_.load()) {
+    std::vector<uint8_t> job;
+    {
+      std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+      audio_queue_cv_.wait(lock, [this] {
+        return !audio_queue_.empty() || !audio_running_.load();
+      });
+      if (!audio_running_.load()) break;
+      job = std::move(audio_queue_.front());
+      audio_queue_.pop_front();
+    }
+    if (!audio_stdin_) break;
+    DWORD written = 0;
+    if (!WriteFile(audio_stdin_, job.data(), static_cast<DWORD>(job.size()),
+                   &written, nullptr) ||
+        written != job.size()) {
+      break;
+    }
+  }
+}
+
+void ControllerBridge::AudioReaderLoop() {
+  uint8_t chunk[4096];
+  constexpr size_t kMaxRingBytes = 48000 * 4;  // ~1 s di PCM 16-bit stereo
+  while (audio_running_.load()) {
+    DWORD read = 0;
+    if (!audio_stdout_) break;
+    if (!ReadFile(audio_stdout_, chunk, sizeof(chunk), &read, nullptr) ||
+        read == 0) {
+      break;
+    }
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    pcm_ring_.insert(pcm_ring_.end(), chunk, chunk + read);
+    // Se la riproduzione è indietro si scartano i campioni più vecchi (a
+    // blocchi interi, per non disallineare i frame da 4 byte) invece di
+    // accumulare secondi di ritardo.
+    while (pcm_ring_.size() > kMaxRingBytes) {
+      for (int i = 0; i < kAudioBlockBytes && !pcm_ring_.empty(); ++i) {
+        pcm_ring_.pop_front();
+      }
+    }
+  }
+}
+
+bool ControllerBridge::OpenWaveOut() {
+  WAVEFORMATEX wfx{};
+  wfx.wFormatTag = WAVE_FORMAT_PCM;
+  wfx.nChannels = 2;
+  wfx.nSamplesPerSec = 48000;
+  wfx.wBitsPerSample = 16;
+  wfx.nBlockAlign = static_cast<WORD>(wfx.nChannels * wfx.wBitsPerSample / 8);
+  wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+  wfx.cbSize = 0;
+  if (waveOutOpen(&wave_out_, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) !=
+      MMSYSERR_NOERROR) {
+    wave_out_ = nullptr;
+    return false;
+  }
+  for (int i = 0; i < kAudioBlocks; ++i) {
+    audio_blocks_[i].assign(kAudioBlockBytes, 0);
+    std::memset(&audio_hdr_[i], 0, sizeof(WAVEHDR));
+    audio_hdr_[i].lpData = reinterpret_cast<LPSTR>(audio_blocks_[i].data());
+    audio_hdr_[i].dwBufferLength = kAudioBlockBytes;
+    if (waveOutPrepareHeader(wave_out_, &audio_hdr_[i], sizeof(WAVEHDR)) !=
+        MMSYSERR_NOERROR) {
+      audio_prepared_[i] = false;
+    } else {
+      audio_prepared_[i] = true;
+    }
+    audio_in_use_[i] = false;
+  }
+  return true;
+}
+
+void ControllerBridge::CloseWaveOut() {
+  if (!wave_out_) return;
+  waveOutReset(wave_out_);
+  for (int i = 0; i < kAudioBlocks; ++i) {
+    if (audio_prepared_[i]) {
+      waveOutUnprepareHeader(wave_out_, &audio_hdr_[i], sizeof(WAVEHDR));
+      audio_prepared_[i] = false;
+    }
+    audio_in_use_[i] = false;
+  }
+  waveOutClose(wave_out_);
+  wave_out_ = nullptr;
+}
+
+void ControllerBridge::AudioPlayLoop() {
+  bool playing = false;
+  while (audio_running_.load()) {
+    bool wrote = false;
+    if (wave_out_) {
+      for (int i = 0; i < kAudioBlocks; ++i) {
+        if (audio_in_use_[i] && (audio_hdr_[i].dwFlags & WHDR_DONE)) {
+          if (audio_prepared_[i]) {
+            waveOutUnprepareHeader(wave_out_, &audio_hdr_[i], sizeof(WAVEHDR));
+            audio_prepared_[i] = false;
+          }
+          audio_in_use_[i] = false;
+        }
+      }
+      for (int i = 0; i < kAudioBlocks; ++i) {
+        if (audio_in_use_[i]) continue;
+        std::vector<uint8_t> block;
+        {
+          std::lock_guard<std::mutex> lock(pcm_mutex_);
+          const size_t need = kAudioBlockBytes;
+          // Precarica 60 ms all'avvio, poi basta un blocco per continuare.
+          const size_t threshold = playing ? need : need * 3;
+          if (pcm_ring_.size() >= threshold) {
+            block.resize(need);
+            for (size_t k = 0; k < need; ++k) {
+              block[k] = pcm_ring_.front();
+              pcm_ring_.pop_front();
+            }
+          }
+        }
+        if (block.empty()) break;
+        playing = true;
+        audio_blocks_[i] = block;
+        if (!audio_prepared_[i]) {
+          std::memset(&audio_hdr_[i], 0, sizeof(WAVEHDR));
+          audio_hdr_[i].lpData = reinterpret_cast<LPSTR>(audio_blocks_[i].data());
+          audio_hdr_[i].dwBufferLength = kAudioBlockBytes;
+          if (waveOutPrepareHeader(wave_out_, &audio_hdr_[i], sizeof(WAVEHDR)) !=
+              MMSYSERR_NOERROR) {
+            continue;
+          }
+          audio_prepared_[i] = true;
+        }
+        if (waveOutWrite(wave_out_, &audio_hdr_[i], sizeof(WAVEHDR)) ==
+            MMSYSERR_NOERROR) {
+          audio_in_use_[i] = true;
+          wrote = true;
+        }
+      }
+    }
+    if (!wrote) Sleep(3);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Overlay e input
+// ---------------------------------------------------------------------------
+
+bool ControllerBridge::CreateOverlay() {
+  if (overlay_) return true;
+  if (!parent_) return false;
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = &ControllerBridge::OverlayWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.lpszClassName = kOverlayClass;
+    RegisterClassW(&wc);
+    registered = true;
+  }
+  overlay_ = CreateWindowExW(
+      0, kOverlayClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN |
+                                 WS_CLIPSIBLINGS | WS_TABSTOP,
+      0, 0, 100, 100, parent_, nullptr, GetModuleHandleW(nullptr), this);
+  if (!overlay_) return false;
+  LayoutOverlay();
+  SetFocus(overlay_);
+  return true;
+}
+
+void ControllerBridge::ReleaseBackBuffer() {
+  if (back_dc_) {
+    if (back_old_) SelectObject(back_dc_, back_old_);
+    DeleteDC(back_dc_);
+  }
+  if (back_bmp_) DeleteObject(back_bmp_);
+  back_dc_ = nullptr;
+  back_bmp_ = nullptr;
+  back_old_ = nullptr;
+  back_w_ = 0;
+  back_h_ = 0;
+}
+
+void ControllerBridge::DestroyOverlay() {
+  ReleaseBackBuffer();
+  if (!overlay_) return;
+  HWND hwnd = overlay_;
+  overlay_ = nullptr;
+  if (GetCapture() == hwnd) ReleaseCapture();
+  DestroyWindow(hwnd);
+  if (parent_) {
+    // Ridà il focus alla UI Flutter quando la sessione finisce.
+    HWND child = GetWindow(parent_, GW_CHILD);
+    while (child) {
+      if (child != hwnd && IsWindowVisible(child)) {
+        SetFocus(child);
+        break;
+      }
+      child = GetWindow(child, GW_HWNDNEXT);
+    }
+  }
+}
+
+void ControllerBridge::LayoutOverlay() {
+  if (!overlay_ || !parent_) return;
+  RECT rc{};
+  GetClientRect(parent_, &rc);
+  const int w = (std::max)(1L, rc.right - rc.left);
+  const int h = (std::max)(1L, rc.bottom - rc.top);
+  SetWindowPos(overlay_, HWND_TOP, 0, 0, w, h,
+               SWP_NOACTIVATE |
+                   (session_active_.load() ? SWP_SHOWWINDOW : 0u));
+  InvalidateRect(overlay_, nullptr, FALSE);
+}
+
+void ControllerBridge::OnParentResized() { LayoutOverlay(); }
+
+void ControllerBridge::FocusOverlay() {
+  if (overlay_) SetFocus(overlay_);
+}
+
+LRESULT CALLBACK ControllerBridge::OverlayWndProc(HWND hwnd, UINT msg,
+                                                  WPARAM wp, LPARAM lp) {
+  ControllerBridge* self = nullptr;
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+    self = static_cast<ControllerBridge*>(cs->lpCreateParams);
+    if (self) {
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(self));
+      self->overlay_ = hwnd;
+    }
+  } else {
+    self = reinterpret_cast<ControllerBridge*>(
+        GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  }
+  if (msg == WM_NCDESTROY && self) {
+    if (self->overlay_ == hwnd) self->overlay_ = nullptr;
+  }
+  if (self) return self->HandleOverlayMessage(hwnd, msg, wp, lp);
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ControllerBridge::MapToNorm(int x, int y, int* nx, int* ny) const {
+  int cw = 1;
+  int ch = 1;
+  if (overlay_) {
+    RECT rc{};
+    GetClientRect(overlay_, &rc);
+    cw = (std::max)(1L, rc.right - rc.left);
+    ch = (std::max)(1L, rc.bottom - rc.top);
+  }
+  const int vw = frame_w_.load();
+  const int vh = frame_h_.load();
+  int dx = 0;
+  int dy = 0;
+  int dw = cw;
+  int dh = ch;
+  if (vw > 0 && vh > 0) {
+    const double scale = (std::min)(static_cast<double>(cw) / vw,
+                                    static_cast<double>(ch) / vh);
+    dw = static_cast<int>(vw * scale);
+    dh = static_cast<int>(vh * scale);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    dx = (cw - dw) / 2;
+    dy = (ch - dh) / 2;
+  }
+  double fx = static_cast<double>(x - dx) / static_cast<double>(dw);
+  double fy = static_cast<double>(y - dy) / static_cast<double>(dh);
+  fx = (std::max)(0.0, (std::min)(1.0, fx));
+  fy = (std::max)(0.0, (std::min)(1.0, fy));
+  *nx = static_cast<int>(fx * 65535.0 + 0.5);
+  *ny = static_cast<int>(fy * 65535.0 + 0.5);
+}
+
+void ControllerBridge::SendInputEvent(int kind, int x_norm, int y_norm,
+                                      int code, int modifiers) {
+  if (!channel_) return;
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("kind")] = flutter::EncodableValue(kind);
+  map[flutter::EncodableValue("x")] = flutter::EncodableValue(x_norm);
+  map[flutter::EncodableValue("y")] = flutter::EncodableValue(y_norm);
+  map[flutter::EncodableValue("code")] = flutter::EncodableValue(code);
+  map[flutter::EncodableValue("modifiers")] =
+      flutter::EncodableValue(modifiers);
+  channel_->InvokeMethod(
+      "onInput", std::make_unique<flutter::EncodableValue>(std::move(map)));
+}
+
+void ControllerBridge::SendTextEvent(const std::wstring& text) {
+  if (!channel_ || text.empty()) return;
+  const int len = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+                                      static_cast<int>(text.size()), nullptr, 0,
+                                      nullptr, nullptr);
+  if (len <= 0) return;
+  std::string utf8(static_cast<size_t>(len), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      &utf8[0], len, nullptr, nullptr);
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("kind")] = flutter::EncodableValue(7);
+  map[flutter::EncodableValue("x")] = flutter::EncodableValue(0);
+  map[flutter::EncodableValue("y")] = flutter::EncodableValue(0);
+  map[flutter::EncodableValue("code")] = flutter::EncodableValue(0);
+  map[flutter::EncodableValue("modifiers")] = flutter::EncodableValue(0);
+  map[flutter::EncodableValue("text")] = flutter::EncodableValue(utf8);
+  channel_->InvokeMethod(
+      "onInput", std::make_unique<flutter::EncodableValue>(std::move(map)));
+}
+
+void ControllerBridge::SendMouseButton(int kind, int button, int client_x,
+                                       int client_y) {
+  int nx = 0;
+  int ny = 0;
+  MapToNorm(client_x, client_y, &nx, &ny);
+  if (kind == 1) {
+    last_norm_x_ = nx;
+    last_norm_y_ = ny;
+  }
+  SendInputEvent(kind, nx, ny, button, 0);
+}
+
+void ControllerBridge::ReleaseKeysAndButtons() {
+  for (int vk : keys_down_) {
+    SendInputEvent(6, 0, 0, vk, 0);
+  }
+  keys_down_.clear();
+  if (left_down_) SendInputEvent(3, last_norm_x_, last_norm_y_, 1, 0);
+  if (right_down_) SendInputEvent(3, last_norm_x_, last_norm_y_, 2, 0);
+  if (middle_down_) SendInputEvent(3, last_norm_x_, last_norm_y_, 3, 0);
+  left_down_ = false;
+  right_down_ = false;
+  middle_down_ = false;
+  if (overlay_ && GetCapture() == overlay_) ReleaseCapture();
+}
+
+LRESULT ControllerBridge::HandleOverlayMessage(HWND hwnd, UINT msg, WPARAM wp,
+                                               LPARAM lp) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      PaintOverlay(hdc);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case kMsgRedraw:
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    case WM_MOUSEMOVE: {
+      if (IsPointOverUi(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;
+      int nx = 0;
+      int ny = 0;
+      MapToNorm(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), &nx, &ny);
+      if (nx != last_norm_x_ || ny != last_norm_y_ ||
+          left_down_ || right_down_ || middle_down_) {
+        last_norm_x_ = nx;
+        last_norm_y_ = ny;
+        SendInputEvent(1, nx, ny, 0, 0);
+      }
+      return 0;
+    }
+    case WM_LBUTTONDOWN:
+      SetFocus(hwnd);
+      if (HandleBarClick(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
+        bar_swallow_up_ = true;
+        return 0;
+      }
+      SetCapture(hwnd);
+      left_down_ = true;
+      SendMouseButton(2, 1, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      return 0;
+    case WM_RBUTTONDOWN:
+      SetFocus(hwnd);
+      if (IsPointOverUi(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;
+      SetCapture(hwnd);
+      right_down_ = true;
+      SendMouseButton(2, 2, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      return 0;
+    case WM_MBUTTONDOWN:
+      SetFocus(hwnd);
+      if (IsPointOverUi(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;
+      SetCapture(hwnd);
+      middle_down_ = true;
+      SendMouseButton(2, 3, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      return 0;
+    case WM_LBUTTONUP:
+      if (bar_swallow_up_) {
+        bar_swallow_up_ = false;
+        return 0;
+      }
+      left_down_ = false;
+      SendMouseButton(3, 1, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      if (!right_down_ && !middle_down_ && GetCapture() == hwnd) {
+        ReleaseCapture();
+      }
+      return 0;
+    case WM_RBUTTONUP:
+      if (bar_swallow_up_) {
+        bar_swallow_up_ = false;
+        return 0;
+      }
+      right_down_ = false;
+      SendMouseButton(3, 2, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      if (!left_down_ && !middle_down_ && GetCapture() == hwnd) {
+        ReleaseCapture();
+      }
+      return 0;
+    case WM_MBUTTONUP:
+      if (bar_swallow_up_) {
+        bar_swallow_up_ = false;
+        return 0;
+      }
+      middle_down_ = false;
+      SendMouseButton(3, 3, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      if (!left_down_ && !right_down_ && GetCapture() == hwnd) {
+        ReleaseCapture();
+      }
+      return 0;
+    case WM_MOUSEWHEEL: {
+      POINT wp_pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ScreenToClient(hwnd, &wp_pt);
+      if (IsPointOverUi(wp_pt.x, wp_pt.y)) return 0;
+      const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+      SendInputEvent(4, last_norm_x_, last_norm_y_, delta, 0);
+      return 0;
+    }
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN: {
+      const int vk = static_cast<int>(wp & 0xFF);
+      // Ctrl+Alt+Q chiude la sessione (e rilascia i tasti già inoltrati,
+      // altrimenti sul PC remoto resterebbero premuti).
+      if (vk == 'Q' && (GetKeyState(VK_CONTROL) & 0x8000) &&
+          (GetKeyState(VK_MENU) & 0x8000)) {
+        ReleaseKeysAndButtons();
+        if (channel_) {
+          channel_->InvokeMethod("onDisconnectRequested", nullptr);
+        }
+        return 0;
+      }
+      if (std::find(keys_down_.begin(), keys_down_.end(), vk) ==
+          keys_down_.end()) {
+        keys_down_.push_back(vk);
+      }
+      SendInputEvent(5, 0, 0, vk, 0);
+      return 0;
+    }
+    case WM_CHAR: {
+      // Testo digitato (incluse lettere accentate/emoji via UTF-16): inviato
+      // come InputEvent TextUtf8, così telefoni e PC lo ricevono come testo.
+      const wchar_t ch = static_cast<wchar_t>(wp);
+      if (ch >= 0x20 || ch == L'\t') {
+        if (ch >= 0xD800 && ch <= 0xDBFF) {
+          pending_high_surrogate_ = ch;
+          return 0;
+        }
+        std::wstring text;
+        if (pending_high_surrogate_ != 0) {
+          text.push_back(pending_high_surrogate_);
+          pending_high_surrogate_ = 0;
+        }
+        text.push_back(ch);
+        SendTextEvent(text);
+      }
+      return 0;
+    }
+    case WM_KEYUP:
+    case WM_SYSKEYUP: {
+      const int vk = static_cast<int>(wp & 0xFF);
+      keys_down_.erase(
+          std::remove(keys_down_.begin(), keys_down_.end(), vk),
+          keys_down_.end());
+      SendInputEvent(6, 0, 0, vk, 0);
+      return 0;
+    }
+    case WM_KILLFOCUS:
+      ReleaseKeysAndButtons();
+      return 0;
+    case WM_CAPTURECHANGED:
+      if (left_down_ || right_down_ || middle_down_) {
+        ReleaseKeysAndButtons();
+      }
+      return 0;
+    case WM_SIZE:
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    default:
+      return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+}
+
+void ControllerBridge::PaintOverlay(HDC hdc) {
+  RECT rc{};
+  GetClientRect(overlay_, &rc);
+  const int cw = (std::max)(1L, rc.right - rc.left);
+  const int ch = (std::max)(1L, rc.bottom - rc.top);
+  // Doppio buffer: disegna tutto su un bitmap in memoria e copia sul
+  // finestra in una sola BitBlt. Senza questo si vedeva lo sfarfallio
+  // (prima il nero, poi il video, poi la barra).
+  HDC target = hdc;
+  if (cw > 0 && ch > 0) {
+    if (!back_dc_ || !back_bmp_ || back_w_ != cw || back_h_ != ch) {
+      ReleaseBackBuffer();
+      back_dc_ = CreateCompatibleDC(hdc);
+      if (back_dc_) {
+        back_bmp_ = CreateCompatibleBitmap(hdc, cw, ch);
+        if (back_bmp_) {
+          back_old_ = SelectObject(back_dc_, back_bmp_);
+          back_w_ = cw;
+          back_h_ = ch;
+        } else {
+          DeleteDC(back_dc_);
+          back_dc_ = nullptr;
+        }
+      }
+    }
+    if (back_dc_) hdc = back_dc_;
+  }
+  HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+  FillRect(hdc, &rc, black);
+
+  int vw = 0;
+  int vh = 0;
+  bool drawn = false;
+  {
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    vw = frame_w_.load();
+    vh = frame_h_.load();
+    if (has_frame_ && vw > 0 && vh > 0 &&
+        latest_frame_.size() ==
+            static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4) {
+      const double scale = (std::min)(static_cast<double>(cw) / vw,
+                                      static_cast<double>(ch) / vh);
+      int dw = static_cast<int>(vw * scale);
+      int dh = static_cast<int>(vh * scale);
+      if (dw < 1) dw = 1;
+      if (dh < 1) dh = 1;
+      const int dx = (cw - dw) / 2;
+      const int dy = (ch - dh) / 2;
+      BITMAPINFO bmi{};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = vw;
+      bmi.bmiHeader.biHeight = -vh;  // top-down
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      SetStretchBltMode(hdc, COLORONCOLOR);
+      StretchDIBits(hdc, dx, dy, dw, dh, 0, 0, vw, vh, latest_frame_.data(),
+                    &bmi, DIB_RGB_COLORS, SRCCOPY);
+      drawn = true;
+    }
+  }
+
+  SetBkMode(hdc, TRANSPARENT);
+
+  // ---- Barra in alto: badge connessione + codec, statistiche, impostazioni,
+  // nascondi e "Chiudi" (come la barra dell'app telefono). ----
+  {
+    BarLayout L = ComputeBarLayout(hdc, cw, ch);
+    std::wstring badge;
+    std::wstring codec;
+    int level = 0;
+    double fps = 0, rtt = 0, mbps = 0, lat = 0, drop = 0;
+    int tfps = 60, tkbps = 8000;
+    {
+      std::lock_guard<std::mutex> lock(hud_mutex_);
+      badge = hud_badge_;
+      codec = hud_codec_;
+      level = hud_level_;
+      fps = hud_fps_;
+      rtt = hud_rtt_ms_;
+      mbps = hud_bitrate_mbps_;
+      lat = hud_latency_ms_;
+      drop = hud_drop_;
+      tfps = hud_target_fps_;
+      tkbps = hud_target_kbps_;
+    }
+    BarFonts f = CreateBarFonts();
+    HGDIOBJ old_bar_font = SelectObject(hdc, f.chip);
+    if (L.has_bar) {
+      FillRoundedRect(hdc, L.bar, 16, RGB(18, 20, 26), RGB(52, 58, 68));
+      // Chip badge con pallino di stato.
+      FillRoundedRect(hdc, L.chip, 10, RGB(33, 37, 46), RGB(33, 37, 46));
+      const int dot_cx = L.chip.left + 15;
+      const int dot_cy = (L.chip.top + L.chip.bottom) / 2;
+      HBRUSH dot = CreateSolidBrush(HudLevelColor(level));
+      HGDIOBJ ob = SelectObject(hdc, dot);
+      HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
+      Ellipse(hdc, dot_cx - 4, dot_cy - 4, dot_cx + 4, dot_cy + 4);
+      SelectObject(hdc, ob);
+      SelectObject(hdc, op);
+      DeleteObject(dot);
+      std::wstring badge_text = badge;
+      if (!codec.empty()) badge_text += L" · " + codec;
+      RECT cr{L.chip.left + 25, L.chip.top, L.chip.right - 6,
+              L.chip.bottom};
+      SelectObject(hdc, f.chip);
+      SetTextColor(hdc, RGB(235, 238, 242));
+      DrawTextW(hdc, badge_text.c_str(), -1, &cr,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                    DT_END_ELLIPSIS);
+      // Statistiche.
+      wchar_t stats[160];
+      if (hud_expanded_) {
+        swprintf_s(stats, L"%.1f Mbps · RX %.0f/s · drop %.0f/s · %.0f ms",
+                   mbps, fps, drop, rtt);
+      } else {
+        swprintf_s(stats, L"%.0f fps · %.0f ms", fps, rtt);
+      }
+      RECT sr = L.stats;
+      SelectObject(hdc, f.stats);
+      SetTextColor(hdc, RGB(160, 168, 180));
+      DrawTextW(hdc, stats, -1, &sr,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                    DT_END_ELLIPSIS);
+      // Pulsanti tondi: impostazioni (ingranaggio) e nascondi (freccia su).
+      auto draw_icon_btn = [&](const RECT& r, wchar_t glyph) {
+        FillRoundedRect(hdc, r, 10, RGB(28, 31, 39), RGB(52, 58, 68));
+        RECT ir = r;
+        SelectObject(hdc, f.icons);
+        SetTextColor(hdc, RGB(230, 234, 240));
+        const std::wstring g(1, glyph);
+        DrawTextW(hdc, g.c_str(), -1, &ir,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+      };
+      draw_icon_btn(L.btn_settings, static_cast<wchar_t>(0xE713));
+      draw_icon_btn(L.btn_hide, static_cast<wchar_t>(0xE70E));
+      // Pulsante rosso "Chiudi" sessione.
+      FillRoundedRect(hdc, L.btn_close, 10, RGB(64, 24, 28), RGB(128, 48, 56));
+      RECT clr = L.btn_close;
+      SelectObject(hdc, f.btn);
+      SetTextColor(hdc, RGB(252, 165, 165));
+      DrawTextW(hdc, L"Chiudi", -1, &clr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+      // Pannello impostazioni/sessione.
+      if (L.panel_open) {
+        FillRoundedRect(hdc, L.panel, 12, RGB(18, 20, 26), RGB(52, 58, 68));
+        wchar_t lines[6][128];
+        swprintf_s(lines[0], L"Codec       %s",
+                   codec.empty() ? L"-" : codec.c_str());
+        swprintf_s(lines[1], L"Bitrate     %.1f / %.1f Mbps", mbps,
+                   tkbps / 1000.0);
+        swprintf_s(lines[2], L"FPS         %.0f / %d", fps, tfps);
+        swprintf_s(lines[3], L"RTT         %.0f ms", rtt);
+        swprintf_s(lines[4], L"Latenza     %.0f ms", lat);
+        swprintf_s(lines[5], L"Ctrl+Alt+Q  chiudi sessione");
+        SelectObject(hdc, f.stats);
+        for (int i = 0; i < 6; ++i) {
+          RECT lr{L.panel.left + 16, L.panel.top + 12 + i * 18,
+                  L.panel.right - 12, L.panel.top + 12 + i * 18 + 18};
+          SetTextColor(hdc, i == 5 ? RGB(130, 138, 150) : RGB(220, 225, 232));
+          DrawTextW(hdc, lines[i], -1, &lr,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+      }
+    } else if (L.show_button) {
+      FillRoundedRect(hdc, L.show_btn, 12, RGB(18, 20, 26), RGB(52, 58, 68));
+      RECT ir = L.show_btn;
+      SelectObject(hdc, f.icons);
+      SetTextColor(hdc, RGB(235, 238, 242));
+      const std::wstring down(1, static_cast<wchar_t>(0xE70D));
+      DrawTextW(hdc, down.c_str(), -1, &ir,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    SelectObject(hdc, old_bar_font);
+    DeleteBarFonts(f);
+  }
+
+  SetTextColor(hdc, RGB(230, 230, 230));
+  HGDIOBJ old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+  std::wstring hint;
+  if (drawn) {
+    hint = L"Ctrl+Alt+Q: chiudi sessione   ";
+    hint += std::to_wstring(vw) + L"x" + std::to_wstring(vh);
+  } else {
+    hint = L"Attendo il video dal dispositivo remoto...";
+  }
+  RECT tr = rc;
+  tr.left += 14;
+  tr.top = tr.bottom - 34;
+  tr.bottom -= 10;
+  RECT calc = tr;
+  DrawTextW(hdc, hint.c_str(), -1, &calc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+  RECT bg = calc;
+  bg.left -= 8;
+  bg.right += 8;
+  bg.top -= 5;
+  bg.bottom += 5;
+  HBRUSH box = CreateSolidBrush(RGB(18, 18, 22));
+  FillRect(hdc, &bg, box);
+  DeleteObject(box);
+  DrawTextW(hdc, hint.c_str(), -1, &tr,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  SelectObject(hdc, old_font);
+
+  if (hdc != target) {
+    BitBlt(target, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+  }
+}

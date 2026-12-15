@@ -1,0 +1,438 @@
+# InfinityRemote — Rendez-Vous + KCP (H.264 / H.265 / VP9 / AV1)
+
+Sistema di controllo remoto composto da tre parti:
+
+| Componente | Percorso | Ruolo |
+|---|---|---|
+| Server Rendez-Vous | `rendezvous_server/` → `rendezvous_server.exe` | Segnalazione UDP (porta 21116), hole punching, relay KCP |
+| App PC Host | `pc_host_app/` | Cattura schermo, codifica video H.264/H.265/VP9/AV1, cattura audio di sistema, iniezione mouse/tastiera |
+| App Telefono | `mobile_controller_app/` | Decodifica video e audio, invio input, connessione al PC |
+
+Il protocollo binario è descritto in [PROTOCOL.md](PROTOCOL.md).
+
+## Download (GitHub Releases)
+
+- **PC Windows**: [InfinityRemote-PC-Setup-1.9.2.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.2/InfinityRemote-PC-Setup-1.9.2.exe) — setup unico con App PC Host e Server Rendez-vous.
+- **Telefono Android**: [InfinityRemote-Telefono-1.9.2.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.2/InfinityRemote-Telefono-1.9.2.apk)
+- Tutte le release: https://github.com/flaviofarina2013-wq/infinityremote/releases
+
+Dopo il setup, avvia prima **Server Rendez-vous** e poi **InfinityRemote PC (Host)** dal menu Start.
+
+
+## Avvio rapido (PC e telefono sulla stessa rete Wi-Fi/LAN)
+
+1. **Avvia il server** sul PC:
+   ```powershell
+   .\rendezvous_server.exe
+   ```
+   Accetta la richiesta del Firewall di Windows per `rendezvous_server.exe`
+   (UDP 21116). Per un avvio con opzioni:
+   ```powershell
+   .\rendezvous_server.exe --bind 0.0.0.0 --port 21116 --stats 15
+   ```
+
+2. **Avvia l'app PC Host**:
+   ```powershell
+   .\pc_host_app\build\windows\x64\runner\Release\pc_host_app.exe
+   ```
+   L'app si registra da sola e mostra l'**ID a 9 cifre** (es. `123 456 789`).
+   Se si imposta una password, il telefono dovrà usarla.
+
+3. **Installa e avvia l'app Telefono**:
+   ```powershell
+   adb install -r InfinityRemote-Telefono-1.9.2.apk
+   ```
+   Alla prima registrazione l'app cerca il server in broadcast sulla LAN.
+   Inserisci l'ID del PC (e la password) e premi **CONNETTI AL PC**.
+
+Se il server non viene trovato automaticamente, inserisci manualmente
+l'indirizzo IP LAN del PC (es. `192.168.1.50`) nel campo *IP / Dominio Server*.
+L'app PC mostra la riga **"IP da inserire nel telefono"** con l'indirizzo
+corretto (e un pulsante per copiarlo).
+
+> Se l'installazione dell'APK fallisce con
+> `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, disinstalla prima la vecchia app
+> (`adb uninstall com.controlloremoto.mobile_controller_app`).
+
+## Comandi sul telefono
+
+- **Pinch con due dita**: zoom del video (da 1x a 4x). Il pulsante per
+  reimpostare lo zoom compare nella barra in alto.
+- **Un dito**: muove il puntatore e clicca. La freccia è disegnata sul
+  telefono, non nel video del PC: segue il dito senza ritardo.
+- **Trackpad**: un dito muove il cursore. La barra in basso ha Click SX,
+  Click DX, Scorri Su, Scorri Giù e DRAG (blocca il tasto sinistro).
+- **Puntatore**: il pulsante Impostazioni (in alto a destra) apre la scheda
+  Puntatore: dimensione 80-220%, colore, forma freccia/punto, sensibilità
+  trackpad e vibrazione. Le scelte restano salvate.
+
+## Diagnostica rapida
+
+L'app telefono stampa i suoi log anche su logcat, con il tag `CTRL`:
+
+```powershell
+adb logcat -s flutter
+```
+
+Esempio di sessione corretta:
+
+```
+[CTRL] Build v1.9.2 (2026-12-15) cattura 1080p + decoder adattivo
+[CTRL] Server Rendez-Vous trovato: 192.168.1.50:21116
+[CTRL] Controller registrato! ID: 987 654 321 | Pubblico: ...
+[CTRL] PunchInit ricevuto per PC 123 456 789 (ConvID=...)
+[CTRL] Tunnel KCP P2P diretto (LAN) con 192.168.1.50:xxxxx
+```
+
+L'app PC stampa su console i log con il tag `HOST` (avviandola da terminale).
+Se compare `Nessuna RegisterAck dal server`, i pacchetti UDP non arrivano:
+controlla il firewall di Windows e che telefono e PC siano sulla stessa rete.
+
+### Errori comuni
+
+| Messaggio | Causa | Rimedio |
+|---|---|---|
+| `Server Rendez-Vous non raggiungibile` | server spento, firewall, o telefono su un'altra rete | avvia `rendezvous_server.exe`, consenti UDP 21116, inserisci l'IP LAN del PC |
+| `Il PC Host risulta offline` | app PC chiusa o ID sbagliato | controlla l'ID a 9 cifre mostrato dall'app PC |
+| `Password errata` | password impostata sul PC | usa la stessa password nel campo apposito |
+| Video nero ma connesso | nessun frame decodificato | premi l'icona keyframe (PLI) nella schermata di sessione |
+
+## Build da sorgente
+
+Requisiti: Flutter 3.44+, Rust 1.9x+, Visual Studio (Desktop C++).
+
+```powershell
+# Server
+cd rendezvous_server
+cargo build --release
+copy target\release\rendezvous_server.exe ..
+
+# App PC Host
+cd pc_host_app
+flutter build windows --release
+
+# App Telefono
+cd mobile_controller_app
+flutter build apk --release
+```
+
+## Come viene scelta la rete
+
+- L'app PC sceglie l'interfaccia LAN reale (preferisce Wi-Fi/Ethernet,
+  esclude adattatori virtuali WSL/Hyper-V/VMware) e, se il server è
+  `127.0.0.1`, si registra usando quell'IP: così il server comunica al
+  telefono un endpoint raggiungibile per il P2P.
+- L'app Telefono rileva il server con una `DiscoverReq` UDP in broadcast
+  (`0x12`) su ogni interfaccia IPv4 e usa l'indirizzo del primo
+  `DiscoverAck` (`0x13`).
+- Se il P2P diretto non si stabilisce entro ~2,5 s, entrambe le app passano
+  automaticamente al relay KCP attraverso il server.
+
+## Uso del PC da fuori casa
+
+Per collegarsi da fuori casa il telefono deve poter raggiungere il server
+Rendez-Vous su Internet, quindi la porta UDP 21116 deve arrivare al PC.
+
+### Port forwarding automatico
+
+All'avvio il server apre la porta sul router **da solo**, senza toccare il
+pannello di configurazione:
+
+1. prova **UPnP-IGD** (discovery SSDP + `AddPortMapping` SOAP);
+2. se il router non espone UPnP, prova **NAT-PMP/PCP** (RFC 6886) sul
+   gateway ricavato da `GetBestRoute` (non si assume `x.y.z.1`: molti router,
+   Fastweb Fastgate compreso, usano `x.y.z.254`);
+3. rinnova il mapping in background, perché alcuni router assegnano lease
+   brevi che altrimenti scadrebbero lasciando il server irraggiungibile.
+
+Subito dopo il server **verifica davvero** se il PC è raggiungibile
+dall'esterno con una richiesta STUN (RFC 5389): confronta la porta con cui
+Internet lo vede (`XOR-MAPPED-ADDRESS`) con quella di ascolto.
+
+```
+  Raggiungibilità da Internet
+  Visibile da Internet : 203.0.113.10:45678 (porta locale 21116)
+  Accesso da fuori    : BLOCCATO dal provider (CGNAT)
+```
+
+Opzioni utili:
+
+| Opzione | Significato |
+|---|---|
+| `--no-upnp` | non toccare il router (porta configurata a mano) |
+| `--external-port <P>` | porta pubblica diversa da quella di ascolto |
+| `--upnp-lease <SEC>` | durata del mapping (0 = permanente, default) |
+| `--gateway <IP>` | gateway esplicito per NAT-PMP |
+
+### Se il provider usa CGNAT
+
+Molti operatori (tra cui Fastweb su molte linee) mettono un **secondo NAT**
+davanti al router: il port forwarding sul router viene creato, ma la porta
+non è raggiungibile perché è il NAT dell'operatore a riscrivere la porta
+(il server lo rileva e lo segnala). In quel caso servono alternative:
+
+1. **IP pubblico dal provider** — è la soluzione più semplice: con un IP
+   pubblico il port forwarding automatico funziona e il server mostra
+   `Accesso da fuori : ATTIVO` con l'indirizzo da digitare nel telefono.
+2. **Server su un host pubblico** (VPS o PC con IP pubblico): basta eseguire
+   lo stesso `rendezvous_server` là (nessuna modifica: ascolta su
+   `0.0.0.0:21116`). Telefono e PC Host si collegano entrambi in **uscita**,
+   quindi il CGNAT di casa non conta; se il P2P non riesce, il flusso passa
+   dal relay del server. Nel telefono va inserito l'IP pubblico del server.
+3. **VPN mesh** (Tailscale, ZeroTier…): installata su PC e telefono, il
+   telefono digita l'IP `100.x` del PC al posto dell'IP del server. Il server
+   stampa già gli indirizzi di questo tipo che trova.
+
+Con l'IP pubblico il relay funziona sempre, anche quando il P2P non è
+possibile (server e PC Host sulla stessa LAN non si scambiano l'endpoint
+pubblico del PC): il video passa dal server, che è raggiungibile da fuori.
+L'app Telefono passa al relay entro ~1 s quando si accorge che il PC non ha
+un indirizzo pubblico raggiungibile, quindi non si perdono secondi in attesa.
+
+L'IP pubblico residenziale cambia nel tempo: nel campo **Server Rendez-Vous**
+del telefono si può scrivere un nome DNS (es. un DDNS gratuito tipo
+`casarossa.duckdns.org`) invece dell'IP, così non va aggiornato a mano.
+
+## Prestazioni del flusso video
+
+La cattura e l'encoding lavorano a **1920×1080**, senza ridurre la risoluzione.
+L'encoder hardware AMF regge 60 fps a 1080p (benchmark sintetico: ~118 fps) e
+la pipeline usa le stesse tattiche dei progetti open source (Sunshine/Moonlight,
+WebRTC, KCP), con i valori di encoding derivati dal codice di Sunshine. Prova
+su emulatore Android con decoder software: 50 s a 1920×1080, media 33,5 fps,
+30 fps stabili e poi 33–40 fps, 0 frame persi dopo l'avvio, latenza HUD
+75–98 ms.
+
+**Tattiche open source usate**
+
+- **Sunshine**: H.264/HEVC AMF `lowlatency_high_quality`, VBAQ attivo,
+  preanalysis spento, nessun B-frame, 1 slice, `async_depth 1`, `enforce_hrd`
+  e `max_au_size`; cattura audio WASAPI loopback.
+- **Moonlight**: H.264 hardware come default, richiesta IDR/PLI e attesa del
+  keyframe dopo una perdita, coda limitata, FEC, salto dei frame identici.
+- **WebRTC / RFC 8085**: pacer a 1,5× il bitrate, controllo di congestione
+  basato sul ritardo, FEC adattiva, frame rate adattivo prima del bitrate.
+- **KCP turbo**: MTU 1200, finestra adattiva, fast-resend a 2 ACK, RTO minimo
+  100 ms, FEC applicata sopra KCP.
+
+**Codec**
+
+| Codec | Implementazione | Note |
+|---|---|---|
+| **H.264** (default) | `h264_amf` hardware | qualità/bitrate migliore, latenza minima |
+| **H.265** | `hevc_amf` hardware | ~10% di bitrate in meno a parità di qualità |
+| VP9 | `libvpx-vp9` software (realtime) | compatibilità |
+| AV1 | `libaom-av1` software | solo se la GPU non lo supporta in hardware |
+
+Se l'encoder hardware non è disponibile si passa automaticamente a
+`libx264`/`libx265` con `-tune zerolatency` (il flusso resta identico per il
+telefono).
+
+**Audio del PC (`windows/runner/audio_pipeline.*`)**
+
+- Cattura **WASAPI loopback** del dispositivo di uscita predefinito: si sente
+  quello che esce dalle casse/cuffie del PC (musica, video, giochi), non il
+  microfono. È lo stesso metodo usato da Sunshine e OBS.
+- Formato richiesto al mixer: 48 kHz stereo float, con `AUTOCONVERTPCM` il
+  motore audio converte da solo qualunque formato del dispositivo.
+- Encoder **AAC-LC 128 kbps** in un processo ffmpeg: PCM su stdin, frame ADTS
+  su stdout (stessa idea di Moonlight, che usa Opus). Latenza dell'encoder
+  ~21 ms (un frame AAC = 1024 campioni).
+- I frame viaggiano su KCP con il messaggio `0x25 AudioFrame` e non vengono
+  mai scartati per congestione: sono ~300 byte ogni 21 ms.
+- Sul telefono `MediaCodec` decodifica l'AAC e `AudioTrack` lo riproduce in un
+  thread dedicato, con buffer basso (~40 ms). L'audio parte con la sessione e
+  si ferma alla disconnessione, anche se il video cambia codec.
+
+**Cattura ed encoding (`windows/runner/video_pipeline.*`)**
+
+- Cattura DXGI Desktop Duplication a **1920×1080**, mai ridotta: il frame BGRA
+  passa direttamente a ffmpeg/AMF (niente `swscale` CPU; l'encoder converte in
+  NV12 sulla GPU). `ID3D11VideoProcessor` entra in gioco solo se la sorgente
+  non è già 1080p. Buffer pipe da 12 MB e scambio di buffer invece di copie:
+  cattura ~2,2 ms, scrittura verso ffmpeg ~1,2 ms a 1080p.
+- `timeBeginPeriod(1)`: la risoluzione di default del timer di Windows è
+  15,6 ms, quindi ogni `sleep_for` corto dormiva ~16 ms e la pipeline si
+  fermava a ~40 FPS.
+- Pacing sul *prossimo slot*: nessuna deriva, frame rate costante.
+- Il cursore non è disegnato nel video: il telefono mostra una freccia
+  locale che segue il dito, quindi non c'è il ritardo del puntatore.
+- `-async_depth 1`: con il default (16) l'encoder tiene 16 frame in coda, cioè
+  ~270 ms di latenza nascosta.
+- Rate control **CBR con VBV di 250 ms** (tetto 2000 kbit), `enforce_hrd=1` e
+  `-max_au_size 2000000`: nessuna access unit supera 250 KB, quindi anche un
+  keyframe 1080p resta dentro un singolo messaggio KCP (≤255 frammenti).
+  Il VBR con VBV di 4 frame rendeva VP9/H.265 instabili e la qualità peggiore.
+- **Frame identici non codificati**: DXGI segnala un frame anche quando il
+  compositor ridisegna pixel uguali. Un `memcmp` con l'ultimo frame inviato
+  salta l'encoding (stessa idea del VFR di Sunshine). Questo è il risparmio
+  di rete sicuro: non cambia la qualità.
+- GOP 8 s nominali (480 frame): se il primo keyframe va perso (VP9 impiega
+  ~300 ms ad avviarsi) il video si riprende con la PLI del telefono; il GOP
+  resta una rete di sicurezza. A 30 fps reali il keyframe periodico cade ogni
+  16 s, non ogni 8 s.
+- Controllo di congestione AIMD: guarda solo i segmenti **già inviati e non
+  confermati** (la coda del pacer è normale e non è congestione). Soglia: 1,5×
+  la banda per RTT + 50 ms; scende del 20% dopo 1,5 s di coda alta (solo con
+  gli FPS al minimo) e risale del 15% dopo 6 s di coda bassa (cooldown 10 s).
+  Il pacer segue il bitrate effettivo dell'encoder, non il target scelto. Dopo
+  un keyframe accettato il budget di coda ha una tolleranza di 1,2 s (1,5 s
+  nel controllo FPS nativo), così l'IDR 1080p non viene scambiato per
+  congestione.
+- **Il keyframe non riavvia più la pipeline.** Una `StreamControl` PLI del
+  telefono riavviava *tutto* (cattura DXGI compresa): 300–600 ms di video
+  fermo, e con una rete con perdite le PLI arrivano spesso. Ora si riavvia
+  solo il processo encoder (~40 ms, la cattura resta viva) e al massimo una
+  volta ogni 350 ms.
+- **Griglia di cattura fissa**: quando un frame viene saltato per congestione
+  lo slot temporale avanza lo stesso, saltando slot interi se si è in ritardo.
+  Prima lo slot veniva riallineato a "adesso": dopo ogni salto partiva una
+  raffica di frame, la coda si riempiva di nuovo e il frame rate pulsava.
+- Cambio di frame rate **senza riavvio**: si alimenta l'encoder più lentamente
+  (nessun keyframe forzato, nessun buco). Un cambio di bitrate riavvia solo
+  l'encoder; un cambio di codec riavvia la pipeline. Cambiare appunti o input
+  remoto non la riavvia.
+
+**Trasporto (KCP su UDP)**
+
+- `RawDatagramSocket.send` restituisce 0 quando il buffer del kernel è
+  momentaneamente pieno e il datagramma viene perso *in silenzio*: a 60 FPS
+  ciò significava il 30–40% di perdite, ritrasmissioni continue e ritardo
+  crescente. `lib/network/udp_send_queue.dart` riaccoda e ritenta al turno
+  successivo dell'event loop → perdite 0.
+- Buffer UDP alzati a 4 MB (`lib/network/udp_socket_tuning.dart`).
+- **MTU 1200** invece di 1350. Tailscale/WireGuard (e IPsec, e molti router
+  con PPPoE) ha MTU 1280: un datagramma KCP da 1350 byte diventava 1378 con
+  UDP+IP e il tunnel lo scartava o lo frammentava, con perdite a raffica che
+  nessuna ritrasmissione recupera in tempo. Era la causa principale
+  dell'instabilità con Tailscale attivo.
+- **Pacing** dei datagrammi (`flush()` in `lib/network/kcp_transport.dart`):
+  un frame non esce più come una raffica alla velocità della linea, ma
+  spalmato sul tempo, a 1,5x il bitrate del video. È quello che fanno il pacer
+  di WebRTC e i client Moonlight/Sunshine; le raffiche riempiono i buffer e
+  fanno scartare i pacchetti a gruppi (`RFC 8085` §3.1.6).
+- **RTO minimo 100 ms** (era 40): con RTT basso e jitter Wi-Fi, o durante il
+  burst di un keyframe 1080p, 40 ms facevano partire decine o centinaia di
+  ritrasmissioni inutili al secondo, che a loro volta riempivano la coda del
+  telefono. FEC e fast-resend coprono le perdite reali; l'RTO è l'ultima
+  risorsa. Nella prova 1080p: `rtx=0` per tutta la sessione.
+- **Finestra adattiva**: non più 48 segmenti fissi (64 KB), ma almeno il
+  bandwidth-delay product (bitrate × RTT misurato, +25%). Su un link con RTT
+  60–120 ms la finestra fissa era *sotto* la banda per RTT: la coda non si
+  svuotava mai, l'AGC tagliava il bitrate di continuo e il frame rate
+  oscillava fra 20 e 60. Ora la finestra non è mai il collo di bottiglia e il
+  tetto a 256 segmenti evita di costruire secondi di ritardo.
+- **Coda limitata**: se la rete non tiene il passo, il frame nuovo viene
+  *scartato* (non accodato) e si chiede subito un IDR all'encoder, così la
+  latenza resta piatta. Dopo il primo scarto non si inviano più P-frame fino
+  all'IDR: erano inutili (dipendevano dal frame perso) e producevano immagini
+  sovrapposte sul telefono. Stessa politica di Moonlight (coda limitata +
+  "Waiting for IDR frame").
+- **Timestamp per frame**: una coda FIFO accoppia ogni frame in uscita
+  dall'encoder al timestamp della cattura che lo ha prodotto. Prima tutti i
+  frame portavano il timestamp dell'ultima cattura.
+- Se il peer non conferma nulla per 6 s la sessione viene chiusa invece di
+  ritrasmettere all'infinito.
+
+**1080p, rete lenta e Wi-Fi debole (v1.9.2)**
+
+- **Frame rate adattivo, risoluzione fissa.** La risoluzione resta 1920×1080:
+  quando la rete non regge, la pipeline abbassa gli FPS alimentati all'encoder
+  (da 60 fino a 10) invece di scartare frame già codificati. Scartare un
+  P-frame rompe la catena dei riferimenti e obbliga a un IDR, cioè a uno
+  scatto ancora più lungo. Il controllo guarda la coda KCP e il ritardo in più
+  rispetto all'RTT minimo (lo stesso segnale del delay-based congestion
+  control di WebRTC): scende in ~150 ms, risale con isteresi in ~700 ms.
+  È la politica di Moonlight/Parsec: prima il frame rate, poi il bitrate.
+- **FEC adattiva (parità XOR).** Quando la rete perde pacchetti, il PC
+  aggiunge un segmento di parità ogni 8 (o ogni 4 se le perdite superano il
+  4%). Il telefono ricostruisce il segmento perso senza aspettare la
+  ritrasmissione KCP, che costava un RTT intero di video fermo. La parità
+  viene emessa appena i segmenti di un gruppo entrano nella finestra, non a
+  fine frame: anche un keyframe 1080p da 200+ frammenti si recupera subito. Su
+  una LAN pulita la parità resta spenta: nessun costo di banda. Il telefono
+  dichiara il supporto con `StreamControl 0x08`; un APK vecchio non lo dichiara
+  e il PC non invia parità.
+- **Keyframe meno costosi.** GOP 8 s nominali, VBV 250 ms con tetto a
+  2000 kbit e `-max_au_size 2000000` (250 KB): un IDR non può più valere
+  mezzo secondo di banda e sta in un solo messaggio KCP. Il burst del pacer
+  per il keyframe è proporzionale al bitrate (8-48 KB) invece di 48 KB fissi,
+  che su un link da 1 Mbps erano 0,4 s di dati in un colpo.
+- **Coda del kernel più corta.** Il buffer UDP di trasmissione scende da 4 MB
+  a 512 KB: dopo una pausa del Wi-Fi il kernel non consegna più secondi di
+  video vecchio tutti insieme. La ricezione resta a 4 MB per assorbire i
+  burst dei keyframe.
+- **Bitrate adattivo più pronto.** Scende dell'20% dopo 1,5 s di coda piena
+  (prima 4 s e -25%) e solo quando gli FPS sono già al minimo; risale del 15%
+  dopo 6 s di coda bassa con gli FPS al massimo. Il pacer KCP segue il bitrate
+  effettivo dell'encoder, non il target scelto: su un link lento non spinge
+  più a 1,5x il target riempiendo le code.
+- **Decoder lento adattivo.** Se il telefono non riesce a decodificare tutti i
+  frame (coda decoder da 6 frame piena), chiede al PC prima 30 fps
+  (`StreamControl 0x09`), poi un gradino in meno per volta (24, 20, 15, 12,
+  10) al massimo ogni 1,5 s: mai un salto diretto al minimo. Dopo 10 s
+  consecutivi stabili senza drop risale di un gradino; un livello che ha già
+  causato overload non viene ritentato nella sessione. La risoluzione resta
+  sempre 1920×1080 e il bitrate non cambia.
+- **Cambio FPS senza riavvio.** Il frame rate si cambia alimentando l'encoder
+  più lentamente, senza riavviare ffmpeg: niente keyframe forzato e niente
+  buco di ~40 ms quando si sposta lo slider.
+
+**Telefono**
+
+- Decodifica in ordine con una coda di 6 frame a 1080p: assorbe il picco di
+  un keyframe senza saltare nessun P-frame a metà catena. Se la coda è piena
+  il decoder è davvero in ritardo: si svuota, si aspetta un IDR e si chiede
+  al PC un tetto FPS più basso.
+- **Un frame perso chiede subito un IDR.** Appena la sequenza ha un buco si
+  smette di alimentare `MediaCodec` e parte una PLI (al massimo una ogni
+  300 ms). La richiesta si ripete finché l'IDR non arriva, anche se la prima
+  va persa durante l'avvio dell'encoder (caso VP9). Come Moonlight:
+  "Waiting for IDR frame".
+- Il decoder Android aspetta 2 ms per un buffer di input prima di scartare il
+  frame: riduce gli scarti senza bloccare la UI.
+- L'app PC riconosce `100.64.0.0/10` (VPN mesh): il tunnel Tailscale viene
+  mostrato come collegamento diretto, non come hole-punch WAN.
+- Per H.264/H.265 i parametri di configurazione (SPS/PPS) vengono estratti dal
+  keyframe e passati a `MediaCodec` come `csd-0`/`csd-1`: senza, il decoder non
+  parte o produce schermo verde.
+- `0x24 ClockSync` allinea gli orologi: la latenza mostrata nel HUD è reale
+  (senza sincronizzazione sarebbe sbagliata di secondi).
+- Il contatore FPS conta le frame realmente renderizzate da `MediaCodec`, non i
+  messaggi ricevuti.
+
+## Test
+
+```powershell
+cd rendezvous_server      ; cargo test
+cd pc_host_app            ; flutter test
+cd mobile_controller_app  ; flutter test
+```
+
+Test end-to-end su dispositivo/emulatore Android (server e app PC già attivi):
+
+```powershell
+cd mobile_controller_app
+flutter test integration_test/remote_session_test.dart -d emulator-5554 `
+  --dart-define=SERVER_IP=10.0.2.2 --dart-define=HOST_ID=123456789
+# con --dart-define=SERVER_IP=auto prova l'auto-discovery in broadcast
+```
+
+La prova H.264 1080p di 50 s su emulatore (decoder software, schermo animato)
+ha dato 1920×1080, 33,5 fps medi, 30 fps stabili e poi 33–40 fps, 0 drop dopo
+l'avvio e latenza HUD 75–98 ms.
+
+## Diagnostica
+
+- Server: log su console (`[REGISTER]`, `[PUNCH]`, `[RELAY_FALLBACK]`, `[STATS]`).
+- App PC: pannello **Registro eventi & diagnostica rete** (anche su console,
+  tag `HOST`, se avviata da terminale).
+- App Telefono: pannello **Log diagnostica rete**, badge di stato e log su
+  logcat (`adb logcat -s flutter`, tag `CTRL`).
+
+Se il telefono non si connette:
+
+1. Verifica che il server sia in ascolto e che il firewall consenta UDP 21116.
+2. Verifica che telefono e PC siano sulla stessa sottorete (per il P2P LAN).
+3. Inserisci manualmente l'IP LAN del PC nell'app telefono (lo mostra l'app PC).
+4. Controlla che l'ID del PC sia quello mostrato dall'app host (9 cifre).
