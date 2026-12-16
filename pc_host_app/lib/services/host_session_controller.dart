@@ -68,6 +68,10 @@ class HostSessionController extends ChangeNotifier {
   bool _useRelay = false;
   KcpSession? _kcp;
   bool _streaming = false;
+  /// Generazione della sessione video: un avvio asincrono partito per una
+  /// sessione vecchia non deve riattivare la pipeline in una sessione nuova
+  /// (o dopo la chiusura).
+  int _streamGen = 0;
 
   int selectedCodec = RvProtocol.codecH264;
   int targetBitrateKbps = 8000;
@@ -655,13 +659,17 @@ class HostSessionController extends ChangeNotifier {
           break;
 
         case RelayOpenAckPacket relayAck:
-          if (relayAck.status == 0 && relayAck.peerId == remotePeerId) {
+          // Un RelayOpenAck rimasto in volo da una sessione precedente non
+          // deve spostare sul relay una sessione P2P già attiva.
+          if (relayAck.status == 0 &&
+              relayAck.peerId == remotePeerId &&
+              connectionState == HostConnectionState.punching) {
             _useRelay = true;
             connectionState = HostConnectionState.connectedRelay;
             addLog(
               'Canale KCP Relay attivato con ${RvProtocol.formatDeviceId(relayAck.peerId)}',
             );
-            unawaited(_startStreamingToPeer());
+            _notifyPeerChannelReady();
             notifyListeners();
           }
           break;
@@ -671,7 +679,7 @@ class HostSessionController extends ChangeNotifier {
             _useRelay = true;
             if (connectionState == HostConnectionState.punching) {
               connectionState = HostConnectionState.connectedRelay;
-              unawaited(_startStreamingToPeer());
+              _notifyPeerChannelReady();
               notifyListeners();
             }
             _kcp?.input(relayData.kcpFrame);
@@ -718,7 +726,7 @@ class HostSessionController extends ChangeNotifier {
             addLog(
               'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN Hole-Punch"}) con ${dg.address.address}:${dg.port}',
             );
-            unawaited(_startStreamingToPeer());
+            _notifyPeerChannelReady();
             notifyListeners();
           }
         }
@@ -787,6 +795,11 @@ class HostSessionController extends ChangeNotifier {
     activeConvId = punch.convId;
     _useRelay = false;
     connectionState = HostConnectionState.punching;
+    // FEC e tetto FPS valgono per la sessione appena chiusa: si riparte da
+    // zero e si aspetta che il nuovo controller li dichiari.
+    _peerSupportsFec = false;
+    _fecGroup = 0;
+    _decoderFpsCap = 0;
 
     addLog(
       'Richiesta connessione da ${RvProtocol.formatDeviceId(punch.peerId)} | ConvID=${punch.convId}',
@@ -947,11 +960,30 @@ class HostSessionController extends ChangeNotifier {
     }
   }
 
+  /// Il controller si considera collegato quando riceve un datagramma KCP
+  /// dall'host. Non avviamo ancora il video: aspettiamo il suo StreamControl
+  /// (codec, bitrate, fps), così l'encoder parte una sola volta col codec
+  /// giusto. Prima partiva col codec della sessione precedente e veniva
+  /// riavviato 60 ms dopo (doppio "Pipeline video nativa attiva", sfarfallio
+  /// a inizio sessione). Intanto mandiamo subito un clock sync; se dopo
+  /// 1,5 s non arriva nessun messaggio si parte comunque.
+  void _notifyPeerChannelReady() {
+    final kcp = _kcp;
+    if (kcp == null) return;
+    _sendClockSync();
+    final conv = activeConvId;
+    Timer(const Duration(milliseconds: 1500), () {
+      if (_disposed || _kcp == null || activeConvId != conv) return;
+      if (!_streaming) unawaited(_startStreamingToPeer());
+    });
+  }
+
   Future<void> _startStreamingToPeer() async {
     // Una sola pipeline per sessione: avviarla due volte (es. P2P + Relay)
     // creava due encoder e due loop di cattura in parallelo.
     if (_streaming) return;
     _streaming = true;
+    final gen = _streamGen;
     // NON azzerare _frameSeq: il telefono scarta i frame con numero minore o
     // uguale all'ultimo visto. Azzerarlo a ogni riavvio della pipeline (cambio
     // codec, fps, bitrate) faceva scartare tutti i frame nuovi per minuti:
@@ -967,6 +999,11 @@ class HostSessionController extends ChangeNotifier {
     final audioFfmpeg = _encoder.ffmpegPath;
     if (audioFfmpeg != null && !_nativeAudio.isRunning) {
       final audioOk = await _nativeAudio.start(ffmpegPath: audioFfmpeg);
+      if (gen != _streamGen || _disposed) {
+        // Sessione chiusa mentre l'audio partiva: non lasciarlo acceso.
+        if (audioOk) unawaited(_nativeAudio.stop());
+        return;
+      }
       addLog(
         audioOk
             ? 'Audio del PC attivo (AAC stereo 128 kbps)'
@@ -985,6 +1022,12 @@ class HostSessionController extends ChangeNotifier {
         maxWidth: NativeVideoPipeline.captureWidth,
         maxHeight: NativeVideoPipeline.captureHeight,
       );
+      if (gen != _streamGen || _disposed) {
+        // Sessione chiusa o riaperta mentre la pipeline partiva: non lasciare
+        // un encoder orfano acceso.
+        if (ok) unawaited(_nativeVideo.stop());
+        return;
+      }
       if (ok) {
         _usingNativeVideo = true;
         if (_decoderFpsCap > 0) _nativeVideo.setFpsCap(_decoderFpsCap);
@@ -1005,12 +1048,14 @@ class HostSessionController extends ChangeNotifier {
   }
 
   Future<void> _restartVideoPipeline() async {
+    final gen = ++_streamGen;
     _stopCaptureLoop();
     if (_usingNativeVideo) {
       await _nativeVideo.stop();
       _usingNativeVideo = false;
     }
     await _encoder.stop();
+    if (gen != _streamGen) return;
     _streaming = false;
     if (!_disposed && _kcp != null) {
       await _startStreamingToPeer();
@@ -1281,7 +1326,7 @@ class HostSessionController extends ChangeNotifier {
               _decoderFpsCap = value;
               _nativeVideo.setFpsCap(value);
               addLog(
-                'Il decoder del telefono è lento: FPS limitati a $value '
+                'Il decoder del controller è lento: FPS limitati a $value '
                 '(la risoluzione resta 1920x1080)',
               );
             }
@@ -1321,6 +1366,15 @@ class HostSessionController extends ChangeNotifier {
         }
         break;
     }
+
+    // Il controller ha parlato (StreamControl con codec/bitrate/fps): solo
+    // ora si avvia la pipeline video, una volta sola e col codec giusto.
+    if (!_streaming &&
+        _kcp != null &&
+        connectionState != HostConnectionState.punching &&
+        connectionState != HostConnectionState.offline) {
+      unawaited(_startStreamingToPeer());
+    }
   }
 
   void disconnectActiveClient() {
@@ -1328,11 +1382,15 @@ class HostSessionController extends ChangeNotifier {
   }
 
   void _closePeerSession({required bool notifyRemote}) {
+    _streamGen++;
     _punchTimer?.cancel();
     _punchTimer = null;
     _relayTimer?.cancel();
     _relayTimer = null;
     _streaming = false;
+    _peerSupportsFec = false;
+    _fecGroup = 0;
+    _decoderFpsCap = 0;
     _stopCaptureLoop();
     if (_nativeAudio.isRunning) {
       unawaited(_nativeAudio.stop());

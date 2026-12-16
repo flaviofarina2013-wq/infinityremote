@@ -60,10 +60,16 @@ class _PcModeShellState extends State<PcModeShell> {
           ? widget.launch
           : widget.launch.withoutControl();
       _autoConnectPending = false;
-      return PcControllerScreen(
-        key: const ValueKey('pc-controller'),
-        launch: launch,
-        onSwitchToHost: () => setState(() => _controllerMode = false),
+      // Stessa protezione della dashboard host: la schermata controller
+      // aggiorna log e statistiche ogni secondo e l'AccessibilityBridge di
+      // Flutter Windows 3.44 andava in crash nativo (APPCRASH) quando
+      // ridisponeva i nodi semantici. Fuori dall'albero semantico non crashed.
+      return ExcludeSemantics(
+        child: PcControllerScreen(
+          key: const ValueKey('pc-controller'),
+          launch: launch,
+          onSwitchToHost: () => setState(() => _controllerMode = false),
+        ),
       );
     }
     return HostDashboardScreen(

@@ -68,7 +68,7 @@ class PcControllerService extends ChangeNotifier {
 
   int selectedCodec = RvProtocol.codecAuto;
   int targetBitrateKbps = 8000;
-  int targetFps = 60;
+  int targetFps = 30;
 
   String? _ffmpegPath;
   String get ffmpegPath => _ffmpegPath ?? '';
@@ -155,6 +155,15 @@ class PcControllerService extends ChangeNotifier {
   List<String> _localIpv4 = const [];
   int _diagTick = 0;
   int _lastDecodedSnapshot = 0;
+  // Controllo del carico sul decoder (come RustDesk): se il decoder nativo
+  // non decodifica tutti i frame ricevuti si chiede all'host un tetto FPS più
+  // basso, poi si riprova a salire quando è stabile.
+  int _decoderFpsRequested = 0;
+  int _decoderFailedCap = 0;
+  int _decoderStableSeconds = 0;
+  int _slowDecodeSeconds = 0;
+  DateTime _lastDecoderBusyAt = DateTime.fromMillisecondsSinceEpoch(0);
+  static const List<int> _decoderFpsSteps = [10, 12, 15, 20, 24, 30, 40, 45, 60];
 
   bool _waitingForKeyframe = true;
   DateTime _lastPliSentAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -517,7 +526,16 @@ class PcControllerService extends ChangeNotifier {
         final stats = await _native.getStats();
         final delta = stats.decodedFrames - _lastDecodedSnapshot;
         _lastDecodedSnapshot = stats.decodedFrames;
-        liveFps = delta < 0 ? 0.0 : delta.toDouble();
+        final decodedDelta = delta < 0 ? 0 : delta;
+        liveFps = decodedDelta.toDouble();
+        if (_native.isRunning && !stats.active && !_waitingForKeyframe) {
+          // Decoder nativo fermo (ffmpeg uscito): aspetta un keyframe e
+          // chiedilo all'host invece di restare su un frame fermo.
+          _waitingForKeyframe = true;
+          _throttledPli();
+        }
+        _updateDecoderCapRecovery(decodedDelta);
+        _maybeRequestDecoderCap(decodedDelta);
         videoWidth = stats.width > 0 ? stats.width : videoWidth;
         videoHeight = stats.height > 0 ? stats.height : videoHeight;
         audioActive = stats.audio && !audioMuted;
@@ -959,6 +977,11 @@ class PcControllerService extends ChangeNotifier {
     _frameSeq = -1;
     _waitingForKeyframe = true;
     _lastDecodedSnapshot = 0;
+    _decoderFpsRequested = 0;
+    _decoderFailedCap = 0;
+    _decoderStableSeconds = 0;
+    _slowDecodeSeconds = 0;
+    _lastDecoderBusyAt = DateTime.fromMillisecondsSinceEpoch(0);
     _lastPliSentAt = DateTime.fromMillisecondsSinceEpoch(0);
 
     final codec = _effectiveCodec();
@@ -1018,6 +1041,100 @@ class PcControllerService extends ChangeNotifier {
 
   void requestKeyframePli() {
     _sendStreamControl(RvProtocol.ctrlRequestKeyframePli);
+  }
+
+  /// Frame ricevuti ma pochi decodificati: il decoder nativo non tiene il
+  /// passo. Due secondi consecutivi sotto il 70% e si scende di un gradino.
+  void _maybeRequestDecoderCap(int decodedDelta) {
+    if (!isSessionConnected || !_sessionStarted) return;
+    final connectedAt = hostConnectedAt;
+    if (connectedAt == null ||
+        DateTime.now().difference(connectedAt).inSeconds < 4) {
+      return;
+    }
+    if (_waitingForKeyframe) {
+      _slowDecodeSeconds = 0;
+      return;
+    }
+    final rx = liveRxFps;
+    if (rx >= 8 && decodedDelta < (rx * 7) ~/ 10) {
+      _slowDecodeSeconds++;
+    } else {
+      _slowDecodeSeconds = 0;
+    }
+    if (_slowDecodeSeconds < 2) return;
+    _slowDecodeSeconds = 0;
+    _requestDecoderFpsForLoad();
+  }
+
+  /// Il decoder non tiene il passo: si chiede all'host un tetto di FPS più
+  /// basso (la risoluzione resta 1920x1080), un solo gradino per volta.
+  void _requestDecoderFpsForLoad() {
+    final now = DateTime.now();
+    if (now.difference(_lastDecoderBusyAt).inMilliseconds < 1500) return;
+    final previous = _decoderFpsRequested;
+    final userFps = targetFps > 0 ? targetFps : 30;
+    int target;
+    if (previous == 0) {
+      target = userFps > 30 ? 30 : _decoderStepDown(userFps);
+      if (target >= userFps) return;
+      _decoderFailedCap = userFps;
+    } else {
+      target = _decoderStepDown(previous);
+      if (target >= previous) return;
+      _decoderFailedCap = previous;
+    }
+    _lastDecoderBusyAt = now;
+    _decoderFpsRequested = target;
+    _decoderStableSeconds = 0;
+    _sendStreamControl(RvProtocol.ctrlDecoderBusy, target);
+    addLog(
+      'Decoder sotto carico a 1080p: chiedo al PC $target fps '
+      '(risoluzione invariata)',
+    );
+  }
+
+  int _decoderStepDown(int cap) {
+    var target = _decoderFpsSteps.first;
+    for (final step in _decoderFpsSteps) {
+      if (step < cap) {
+        target = step;
+      } else {
+        break;
+      }
+    }
+    return target;
+  }
+
+  /// Recupero cauto: dopo 10 s consecutivi senza cali né drop si sale di un
+  /// gradino. Un livello che ha già causato overload non si ritenta.
+  void _updateDecoderCapRecovery(int decodedDelta) {
+    final cap = _decoderFpsRequested;
+    if (cap <= 0 || _waitingForKeyframe) {
+      _decoderStableSeconds = 0;
+      return;
+    }
+    if (droppedFps > 0 || decodedDelta < (cap * 9) ~/ 10) {
+      _decoderStableSeconds = 0;
+      return;
+    }
+    _decoderStableSeconds++;
+    if (_decoderStableSeconds < 10) return;
+    _decoderStableSeconds = 0;
+    var next = 0;
+    for (final step in _decoderFpsSteps) {
+      if (step > cap) {
+        next = step;
+        break;
+      }
+    }
+    final userFps = targetFps > 0 ? targetFps : 30;
+    if (next == 0 || next > userFps) next = userFps;
+    if (next <= cap) return;
+    if (_decoderFailedCap > 0 && next >= _decoderFailedCap) return;
+    _decoderFpsRequested = next;
+    _sendStreamControl(RvProtocol.ctrlDecoderBusy, next);
+    addLog('Decoder stabile a 1080p: riprovo $next fps');
   }
 
   void _throttledPli() {
@@ -1172,6 +1289,10 @@ class PcControllerService extends ChangeNotifier {
     _sessionStarted = false;
     _remoteOnSamePc = false;
     _waitingForKeyframe = true;
+    _decoderFpsRequested = 0;
+    _decoderFailedCap = 0;
+    _decoderStableSeconds = 0;
+    _slowDecodeSeconds = 0;
     hostConnectedAt = null;
     _lastFrameAt = null;
     liveFps = 0;

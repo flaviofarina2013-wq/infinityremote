@@ -100,6 +100,10 @@ class VideoPipeline {
   void ReaderLoop();
   bool StartEncoder(std::string* error);
   void StopEncoder();
+  // Encoder software: fallback x264/x265 oppure VP9/AV1 (sempre software).
+  bool IsSoftwareEncoder() const {
+    return software_fallback_ || codec_ == kCodecVp9 || codec_ == kCodecAv1;
+  }
   bool InitDxgi();
   void ReleaseDxgi();
   // Cattura GDI (BitBlt): usata per le VM (VMware/VirtualBox) e per le GPU
@@ -234,6 +238,9 @@ class VideoPipeline {
   // uscire e il video si fermerebbe per sempre.
   std::atomic<bool> restart_requested_{false};
   std::atomic<bool> restarting_{false};
+  // Protegge avvio/arresto del processo ffmpeg tra thread di cattura, lettore
+  // e thread principale (chiusura sessione).
+  std::recursive_mutex encoder_mutex_;
   // Una PLI può arrivare più volte al secondo (frame perso, decoder che si
   // riconfigura): un riavvio per ognuna terrebbe il video perennemente in
   // avvio. Si accettano al massimo una ogni kKeyframeMinIntervalMs.

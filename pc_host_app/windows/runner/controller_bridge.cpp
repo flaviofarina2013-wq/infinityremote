@@ -302,6 +302,15 @@ void ControllerBridge::HandleMethodCall(
     const int width = GetIntArg(*args, "width", 0);
     const int height = GetIntArg(*args, "height", 0);
     const int64_t pts_us = GetInt64Arg(*args, "ptsUs", 0);
+    bool is_keyframe = true;
+    {
+      const auto kit = args->find(flutter::EncodableValue("keyframe"));
+      if (kit != args->end()) {
+        if (const auto* kb = std::get_if<bool>(&kit->second)) {
+          is_keyframe = *kb;
+        }
+      }
+    }
     if (width <= 0 || height <= 0) {
       result->Success(flutter::EncodableValue(false));
       return;
@@ -310,6 +319,13 @@ void ControllerBridge::HandleMethodCall(
     std::lock_guard<std::mutex> vlock(video_mutex_);
     if (!video_running_ || codec != video_codec_ || width != video_w_ ||
         height != video_h_) {
+      // Un decoder nuovo si avvia solo da un keyframe: con un P-frame FFmpeg
+      // non trova i parametri del flusso, esce subito e verrebbe riavviato a
+      // ogni frame (nero/sfarfallio e processi ffmpeg a raffica).
+      if (!is_keyframe) {
+        result->Success(flutter::EncodableValue(false));
+        return;
+      }
       if (!StartVideoDecoder(codec, width, height)) {
         result->Success(flutter::EncodableValue(false));
         return;
@@ -1029,6 +1045,30 @@ void ControllerBridge::AudioPlayLoop() {
 // Overlay e input
 // ---------------------------------------------------------------------------
 
+namespace {
+// La vista Flutter è una finestra figlia della finestra principale e presenta
+// i frame con uno swapchain DXGI flip-model. Senza WS_CLIPSIBLINGS la sua
+// presentazione copre i fratelli sovrapposti (il nostro overlay video): il
+// video sfarfalla a ogni ridisegno della UI (stesso accorgimento usato da
+// Moonfin per i sibling delle view Flutter su Windows). Il padre deve avere
+// WS_CLIPCHILDREN per non cancellare l'area dei figli.
+void ApplyClipStyles(HWND parent, HWND overlay) {
+  if (!parent) return;
+  const LONG_PTR ps = GetWindowLongPtrW(parent, GWL_STYLE);
+  if ((ps & WS_CLIPCHILDREN) == 0) {
+    SetWindowLongPtrW(parent, GWL_STYLE, ps | WS_CLIPCHILDREN);
+  }
+  for (HWND child = GetWindow(parent, GW_CHILD); child;
+       child = GetWindow(child, GW_HWNDNEXT)) {
+    if (child == overlay) continue;
+    const LONG_PTR cs = GetWindowLongPtrW(child, GWL_STYLE);
+    if ((cs & WS_CLIPSIBLINGS) == 0) {
+      SetWindowLongPtrW(child, GWL_STYLE, cs | WS_CLIPSIBLINGS);
+    }
+  }
+}
+}  // namespace
+
 bool ControllerBridge::CreateOverlay() {
   if (overlay_) return true;
   if (!parent_) return false;
@@ -1043,6 +1083,7 @@ bool ControllerBridge::CreateOverlay() {
     RegisterClassW(&wc);
     registered = true;
   }
+  ApplyClipStyles(parent_, nullptr);
   overlay_ = CreateWindowExW(
       0, kOverlayClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN |
                                  WS_CLIPSIBLINGS | WS_TABSTOP,
@@ -1088,6 +1129,7 @@ void ControllerBridge::DestroyOverlay() {
 
 void ControllerBridge::LayoutOverlay() {
   if (!overlay_ || !parent_) return;
+  ApplyClipStyles(parent_, overlay_);
   RECT rc{};
   GetClientRect(parent_, &rc);
   const int w = (std::max)(1L, rc.right - rc.left);

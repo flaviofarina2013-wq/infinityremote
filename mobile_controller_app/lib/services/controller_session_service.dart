@@ -65,6 +65,10 @@ class ControllerSessionService extends ChangeNotifier {
   int? _peerDirectPort;
   bool _useRelay = false;
   KcpSession? _kcp;
+  /// Vero già dopo il primo _onSessionEstablished della sessione: impedisce
+  /// di rifare codec/PLI/reset sequenza se un secondo evento (relay o diretto
+  /// tardivo) arriva a sessione già avviata (era un altro motivo di sfarfallio).
+  bool _sessionStarted = false;
 
   int selectedCodec = RvProtocol.codecH264;
   int targetBitrateKbps = 8000;
@@ -608,9 +612,10 @@ class ControllerSessionService extends ChangeNotifier {
       codec = await videoDecoder.pickBestCodec();
     }
 
-    disconnectFromHost(notifyRemote: false);
+    disconnectFromHost(notifyRemote: isSessionConnected);
 
     targetHostId = hostId;
+    _sessionStarted = false;
     selectedCodec = codec;
     statusError = null;
     connectionState = ControllerConnectionState.connecting;
@@ -743,16 +748,19 @@ class ControllerSessionService extends ChangeNotifier {
           break;
 
         case RelayOpenAckPacket relayAck:
-          if (relayAck.status == 0 && relayAck.peerId == targetHostId) {
+          // Solo durante l'aggancio: un ack tardivo non deve spostare sul
+          // relay una sessione P2P già avviata.
+          if (relayAck.status == 0 &&
+              relayAck.peerId == targetHostId &&
+              (connectionState == ControllerConnectionState.punching ||
+                  connectionState == ControllerConnectionState.connecting)) {
             _useRelay = true;
-            if (connectionState != ControllerConnectionState.connectedRelay) {
-              connectionState = ControllerConnectionState.connectedRelay;
-              addLog(
-                'Canale KCP Relay attivato con ${RvProtocol.formatDeviceId(relayAck.peerId)}',
-              );
-              _onSessionEstablished();
-              notifyListeners();
-            }
+            connectionState = ControllerConnectionState.connectedRelay;
+            addLog(
+              'Canale KCP Relay attivato con ${RvProtocol.formatDeviceId(relayAck.peerId)}',
+            );
+            _onSessionEstablished();
+            notifyListeners();
           }
           break;
 
@@ -771,7 +779,9 @@ class ControllerSessionService extends ChangeNotifier {
           break;
 
         case DisconnectNotifyPacket disc:
-          if (disc.sourceId == targetHostId) {
+          // Un notify rimasto in volo da una sessione precedente non deve
+          // chiudere l'aggancio in corso.
+          if (disc.sourceId == targetHostId && isSessionConnected) {
             addLog(
               'Il PC Host (${RvProtocol.formatDeviceId(disc.sourceId)}) ha chiuso la sessione.',
             );
@@ -789,21 +799,24 @@ class ControllerSessionService extends ChangeNotifier {
       final bd = ByteData.sublistView(data);
       final conv = bd.getUint32(0, Endian.little);
       if (conv == activeConvId) {
-        _peerDirectIp = dg.address;
-        _peerDirectPort = dg.port;
-        _useRelay = false;
+        // Una volta sul relay non si torna al diretto: il rimbalzo tra i due
+        // canali azzerava la sessione e rifaceva codec/PLI (sfarfallio).
+        if (!_useRelay) {
+          _peerDirectIp = dg.address;
+          _peerDirectPort = dg.port;
 
-        final isLan = _isPrivateIp(dg.address.address);
-        final nextState = isLan
-            ? ControllerConnectionState.connectedP2pLan
-            : ControllerConnectionState.connectedP2pWan;
-        if (connectionState != nextState) {
-          connectionState = nextState;
-          addLog(
-            'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN"}) con ${dg.address.address}:${dg.port}',
-          );
-          _onSessionEstablished();
-          notifyListeners();
+          final isLan = _isPrivateIp(dg.address.address);
+          final nextState = isLan
+              ? ControllerConnectionState.connectedP2pLan
+              : ControllerConnectionState.connectedP2pWan;
+          if (connectionState != nextState) {
+            connectionState = nextState;
+            addLog(
+              'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN"}) con ${dg.address.address}:${dg.port}',
+            );
+            _onSessionEstablished();
+            notifyListeners();
+          }
         }
         _kcp?.input(data);
         _drainKcpMessages();
@@ -828,6 +841,30 @@ class ControllerSessionService extends ChangeNotifier {
   }
 
   void _onPunchInit(PunchInitPacket punch) {
+    // PUNCH duplicato per la sessione già in corso: non ricreare KCP e stato,
+    // altrimenti il video si apre e si chiude in continuazione.
+    if (punch.convId == activeConvId &&
+        punch.peerId == targetHostId &&
+        _kcp != null &&
+        (connectionState == ControllerConnectionState.punching ||
+            connectionState == ControllerConnectionState.connecting ||
+            isSessionConnected)) {
+      return;
+    }
+    // Nuova sessione (o riaggancio): si azzera lo stato video della vecchia.
+    _connectTimeoutTimer?.cancel();
+    _connectTimeoutTimer = null;
+    _kcp = null;
+    _sessionStarted = false;
+    _decodeQueue.clear();
+    _lastFrameSeq = -1;
+    _waitingForKeyframe = true;
+    _lastDroppedSnapshot = _droppedFrameCount;
+    hostConnectedAt = null;
+    _lastFrameAt = null;
+    unawaited(audioPlayer.stop());
+    videoDecoder.requestSyncKeyframe();
+
     targetHostId = punch.peerId;
     activeConvId = punch.convId;
     _useRelay = false;
@@ -929,6 +966,8 @@ class ControllerSessionService extends ChangeNotifier {
   }
 
   void _onSessionEstablished() {
+    if (_sessionStarted) return;
+    _sessionStarted = true;
     hostConnectedAt = DateTime.now();
     _lastFrameAt = DateTime.now();
     _lastFrameSeq = -1;
@@ -1420,6 +1459,9 @@ class ControllerSessionService extends ChangeNotifier {
     }
 
     _kcp = null;
+    _sessionStarted = false;
+    _decodeQueue.clear();
+    _waitingForKeyframe = true;
     targetHostId = null;
     activeConvId = null;
     _peerDirectIp = null;

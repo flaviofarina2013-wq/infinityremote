@@ -720,6 +720,7 @@ bool VideoPipeline::ComposeFrame(bool desktop_changed, bool& has_update) {
 }
 
 bool VideoPipeline::StartEncoder(std::string* error) {
+  std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
   StopEncoder();
 
   const std::wstring ffmpeg = Utf8ToWstring(ffmpeg_path_);
@@ -839,6 +840,11 @@ bool VideoPipeline::StartEncoder(std::string* error) {
       // Delimiter. Senza, un frame può restare in attesa o accorpare due
       // frame (scatti e sfarfallio).
       cmd += L" -aud 1";
+      // SPS/PPS (e VPS per HEVC) all'inizio di OGNI IDR, come repeat-headers
+      // di x264 e come fa Sunshine: così ogni keyframe è autosufficiente e il
+      // decoder del telefono/PC può configurarsi anche dopo un cambio codec o
+      // una PLI (senza, MediaCodec restava senza csd -> nero/errore).
+      cmd += L" -header_insertion_mode 2";
       cmd += rate_args(vbv_kbits);
       if (hevc) {
         cmd += L" -profile:v main";
@@ -888,6 +894,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
 }
 
 void VideoPipeline::StopEncoder() {
+  std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
   encoder_alive_ = false;
   if (stdin_w_) {
     CloseHandle(stdin_w_);
@@ -905,6 +912,14 @@ void VideoPipeline::StopEncoder() {
     CloseHandle(proc_.hThread);
     proc_.hThread = nullptr;
   }
+  // Il read end della pipe stdout va chiuso a ogni riavvio dell'encoder:
+  // prima restava aperto e StartEncoder lo sovrascriveva (handle perso).
+  // Si chiude dopo aver fermato il processo, così eventuali ReadFile in corso
+  // non leggono da un handle chiuso.
+  if (stdout_r_) {
+    CloseHandle(stdout_r_);
+    stdout_r_ = nullptr;
+  }
 }
 
 bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
@@ -921,6 +936,12 @@ bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
   stable_seconds_ = 0;
   parameter_sets_.clear();
   fps_ = std::max(5, std::min(fps, 120));
+  // Encoder software (VM senza GPU, fallback x264/x265, VP9/AV1): a 1080p
+  // 60 fps la CPU non tiene. Come RustDesk (custom_fps 30) e Sunshine si usa
+  // 30 fps come tetto: meno frame persi e nessuno stallo dell'app.
+  if (IsSoftwareEncoder()) {
+    fps_ = std::min(fps_.load(), 30);
+  }
   feed_fps_ = fps_.load();
   fps_cap_ = 0;
   requested_fps_ = 0;
@@ -1126,13 +1147,13 @@ void VideoPipeline::UpdateAdaptiveFrameRate(int queue_segments,
 
 void VideoPipeline::Stop() {
   const bool was_running = running_.exchange(false);
-  if (capture_thread_.joinable()) capture_thread_.join();
-  StopEncoder();
+  // Il thread lettore è l'unico che usa stdout_r_ e proc_ mentre la pipeline
+  // gira: va fermato PRIMA di chiudere i pipe. Prima StopEncoder girava sul
+  // thread principale insieme al riavvio dell'encoder nel lettore: doppia
+  // CloseHandle/StartEncoder e l'app poteva chiudersi con un crash.
   if (reader_thread_.joinable()) reader_thread_.join();
-  if (stdout_r_) {
-    CloseHandle(stdout_r_);
-    stdout_r_ = nullptr;
-  }
+  StopEncoder();
+  if (capture_thread_.joinable()) capture_thread_.join();
   ReleaseDxgi();
   ReleaseGdiCapture();
   frame_.clear();
@@ -1198,7 +1219,9 @@ void VideoPipeline::CaptureLoop() {
     // alimentazione, senza riavviare l'encoder (niente keyframe forzato).
     const int requested_fps = requested_fps_.exchange(0);
     if (requested_fps > 0) {
-      fps_ = std::max(5, std::min(requested_fps, 120));
+      int capped_fps = std::max(5, std::min(requested_fps, 120));
+      if (IsSoftwareEncoder() && capped_fps > 30) capped_fps = 30;
+      fps_ = capped_fps;
       if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
       next_allowed = std::chrono::steady_clock::now();
     }
@@ -1337,6 +1360,9 @@ void VideoPipeline::CaptureLoop() {
       if (!software_fallback_ &&
           (codec_ == kCodecH264 || codec_ == kCodecH265)) {
         software_fallback_ = true;
+        // Dopo il fallback la CPU codifica in software: tetto a 30 fps.
+        fps_ = std::min(fps_.load(), 30);
+        if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
         fprintf(stderr, "[PIPE] encoder hardware non disponibile: uso %s "
                         "software\n",
                 codec_ == kCodecH265 ? "H.265" : "H.264");
@@ -1389,6 +1415,8 @@ void VideoPipeline::ReaderLoop() {
     // dell'encoder avviene qui, perché questo thread è l'unico che legge dal
     // suo stdout.
     if (restart_requested_.exchange(false)) {
+      std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
+      if (!running_.load()) break;
       restarting_ = true;
       Sleep(2); // lascia finire l'eventuale WriteFile del thread di cattura
       StopEncoder();
@@ -1432,6 +1460,9 @@ void VideoPipeline::ReaderLoop() {
           !software_fallback_ &&
           (codec_ == kCodecH264 || codec_ == kCodecH265)) {
         software_fallback_ = true;
+        // Dopo il fallback la CPU codifica in software: tetto a 30 fps.
+        fps_ = std::min(fps_.load(), 30);
+        if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
         fprintf(stderr, "[PIPE] encoder hardware non disponibile: uso %s "
                         "software\n",
                 codec_ == kCodecH265 ? "H.265" : "H.264");

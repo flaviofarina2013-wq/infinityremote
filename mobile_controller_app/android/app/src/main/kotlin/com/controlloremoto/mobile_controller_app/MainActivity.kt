@@ -356,9 +356,12 @@ class MainActivity : FlutterActivity() {
         val width = call.argument<Int>("width") ?: 1920
         val height = call.argument<Int>("height") ?: 1080
         val csd = call.argument<ByteArray>("csd")
+        // Per H.264/H.265 il csd può arrivare come Annex-B unico (SPS+PPS):
+        // MediaCodec vuole csd-0/csd-1 separati.
+        val csdList = csd?.let { extractCsd(codecType, it) ?: listOf(it) }
         synchronized(codecLock) {
             try {
-                configureCodecLocked(codecType, width, height, csd?.let { listOf(it) })
+                configureCodecLocked(codecType, width, height, csdList)
                 result.success(true)
             } catch (e: Exception) {
                 releaseCodecLocked()
@@ -434,13 +437,20 @@ class MainActivity : FlutterActivity() {
                 if (mediaCodec == null || codecType != currentCodecType ||
                     (width > 0 && height > 0 && (width != currentWidth || height != currentHeight))
                 ) {
-                    if (!isKeyframe && mediaCodec == null) {
-                        result.success(false)
+                    // Il decoder si riconfigura SOLO su un keyframe: con un
+                    // P-frame (es. cambio codec/risoluzione) per H.264/H.265
+                    // mancherebbero SPS/PPS e MediaCodec fallirebbe o
+                    // mostrerebbe nero/verde. Dart resta in attesa di IDR.
+                    if (!isKeyframe) {
+                        result.success(0)
                         return
                     }
                     // Per AVC/HEVC MediaCodec pretende i parametri di
-                    // configurazione: li estraiamo dal keyframe.
-                    val csd = if (isKeyframe) extractCsd(codecType, payload) else null
+                    // configurazione: li estraiamo dal keyframe. Se il
+                    // keyframe non li ripete si riusano quelli dell'ultimo
+                    // keyframe dello stesso codec.
+                    val freshCsd = extractCsd(codecType, payload)
+                    val csd = freshCsd ?: if (codecType == currentCodecType) lastCsd else null
                     configureCodecLocked(
                         codecType,
                         if (width > 0) width else 1920,
