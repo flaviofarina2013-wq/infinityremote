@@ -110,6 +110,7 @@ class ControllerBridge {
   std::mutex video_queue_mutex_;
   std::condition_variable video_queue_cv_;
   std::deque<std::vector<uint8_t>> video_queue_;
+  size_t video_queue_bytes_ = 0;
   std::vector<uint8_t> video_accum_;
   std::mutex frame_mutex_;
   std::vector<uint8_t> latest_frame_;
@@ -134,6 +135,7 @@ class ControllerBridge {
   std::mutex audio_queue_mutex_;
   std::condition_variable audio_queue_cv_;
   std::deque<std::vector<uint8_t>> audio_queue_;
+  size_t audio_queue_bytes_ = 0;
   std::mutex pcm_mutex_;
   std::deque<uint8_t> pcm_ring_;
   HWAVEOUT wave_out_ = nullptr;

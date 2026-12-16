@@ -44,7 +44,7 @@ void main() {
       expect(parsed, isA<RegisterAckPacket>());
       final ack = parsed! as RegisterAckPacket;
       expect(ack.assignedId, 123456789);
-      expect(ack.publicIp, '203.0.113.8');
+      expect(ack.publicIp, '93.44.12.8');
       expect(ack.publicPort, 41234);
       expect(ack.status, 0);
     });
@@ -98,28 +98,41 @@ void main() {
     test('Transfers fragmented multi-packet frame intact', () {
       final wireAtoB = <Uint8List>[];
       final wireBtoA = <Uint8List>[];
+      final received = <Uint8List>[];
 
-      final sender = KcpSession(conv: 777, onOutput: wireAtoB.add, mtu: 1350);
-      final receiver = KcpSession(conv: 777, onOutput: wireBtoA.add, mtu: 1350);
+      final sender = KcpSession(
+        convId: 777,
+        outputCallback: wireAtoB.add,
+        mtu: 1350,
+        intervalMs: 5,
+      );
+      final receiver = KcpSession(
+        convId: 777,
+        outputCallback: wireBtoA.add,
+        onMessageReceived: received.add,
+        mtu: 1350,
+        intervalMs: 5,
+      );
 
       final largePayload = Uint8List.fromList(
         List<int>.generate(4500, (i) => i & 0xFF),
       );
-      expect(sender.send(largePayload), 0);
+      expect(sender.send(largePayload), isTrue);
 
-      sender.update(10);
+      sender.flush();
       for (final pkt in wireAtoB) {
         receiver.input(pkt);
       }
-      receiver.update(10);
+      receiver.flush();
       for (final ack in wireBtoA) {
         sender.input(ack);
       }
 
-      final received = receiver.recv();
-      expect(received, isNotNull);
-      expect(received!.length, 4500);
-      expect(received, largePayload);
+      expect(received.length, 1);
+      expect(received.first.length, 4500);
+      expect(received.first, largePayload);
+      sender.dispose();
+      receiver.dispose();
     });
   });
 

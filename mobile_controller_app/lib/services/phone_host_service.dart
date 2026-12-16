@@ -91,6 +91,9 @@ class PhoneHostService extends ChangeNotifier {
   bool _dropUntilKeyframe = false;
   int? _lastAckUna;
   DateTime _lastAckAt = DateTime.now();
+  DateTime _lastPeerKcpAt = DateTime.now();
+  DateTime _keyframeBudgetUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  int _keyframeAllowanceBytes = 0;
   DateTime _lastInputBlockedLogAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   final List<String> logs = [];
@@ -402,6 +405,7 @@ class PhoneHostService extends ChangeNotifier {
 
         case RelayKcpDataPacket relayData:
           if (relayData.sourceId == remotePeerId) {
+            _lastPeerKcpAt = DateTime.now();
             _useRelay = true;
             if (state == PhoneHostState.punching) {
               state = PhoneHostState.connectedRelay;
@@ -432,6 +436,7 @@ class PhoneHostService extends ChangeNotifier {
       final bd = ByteData.sublistView(data);
       final conv = bd.getUint32(0, Endian.little);
       if (conv == activeConvId) {
+        _lastPeerKcpAt = DateTime.now();
         _peerDirectIp = dg.address;
         _peerDirectPort = dg.port;
         _useRelay = false;
@@ -494,6 +499,9 @@ class PhoneHostService extends ChangeNotifier {
     _applyFec();
     _lastAckUna = null;
     _lastAckAt = DateTime.now();
+    _lastPeerKcpAt = DateTime.now();
+    _keyframeAllowanceBytes = 0;
+    _keyframeBudgetUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
     InternetAddress? peerLan;
     InternetAddress? peerWan;
@@ -550,7 +558,26 @@ class PhoneHostService extends ChangeNotifier {
   }
 
   void _applySendBudget() {
-    _kcp?.setSendBudget(targetBitrateKbps * 1000);
+    final kcp = _kcp;
+    if (kcp == null) return;
+    final bps = targetBitrateKbps * 1000;
+    kcp.setSendBudget(bps);
+    // Tetto duro di sicurezza (1 s di video), come l'host PC.
+    kcp.maxQueuedBytes = (bps / 8 * 1.0).round();
+  }
+
+  /// Byte che possono stare in coda senza costruire ritardo percepibile:
+  /// ~250 ms di video più mezzo bandwidth-delay product, più la tolleranza
+  /// keyframe per ~1,2 s (stessa politica dell'host PC).
+  int get _inFlightBudgetBytes {
+    final bytesPerSecond = (targetBitrateKbps * 1000) / 8.0;
+    final rttMs = (_kcp?.rttMs ?? 40).clamp(5, 400);
+    final bdpBytes = bytesPerSecond * rttMs / 1000.0;
+    var budget = bytesPerSecond * 0.25 + bdpBytes * 0.5;
+    if (DateTime.now().isBefore(_keyframeBudgetUntil)) {
+      budget += _keyframeAllowanceBytes;
+    }
+    return budget.round().clamp(24000, 1600000);
   }
 
   void _applyFec() {
@@ -604,6 +631,7 @@ class PhoneHostService extends ChangeNotifier {
     if (_sessionEstablished) return;
     _sessionEstablished = true;
     sessionConnectedAt = DateTime.now();
+    _lastPeerKcpAt = DateTime.now();
     addLog('Sessione stabilita con ${RvProtocol.formatDeviceId(remotePeerId ?? 0)}: avvio video H.264');
     _sendClockSync();
     if (capturing) {
@@ -628,7 +656,19 @@ class PhoneHostService extends ChangeNotifier {
 
   void _checkPeerAlive() {
     final kcp = _kcp;
-    if (kcp == null) return;
+    if (kcp == null) {
+      _lastAckUna = null;
+      return;
+    }
+    // Liveness vera: il controller risponde al clock sync. Se non arriva più
+    // nulla chiudiamo invece di restare "collegati" a inviare nel vuoto.
+    final silent = DateTime.now().difference(_lastPeerKcpAt).inSeconds;
+    if (silent >= 8) {
+      addLog('Controller non risponde da ${silent}s: chiudo la sessione.');
+      _lastAckUna = null;
+      _closePeerSession(notifyRemote: false);
+      return;
+    }
     final una = kcp.sendUna;
     if (_lastAckUna != una) {
       _lastAckUna = una;
@@ -637,7 +677,9 @@ class PhoneHostService extends ChangeNotifier {
     }
     final stuck = kcp.pendingSendSegments > 0;
     final elapsed = DateTime.now().difference(_lastAckAt);
-    if (stuck && kcp.remoteWindow != 0 && elapsed.inSeconds >= 15) {
+    // Finestra remota a 0 = il controller sta decodificando: non è morto.
+    final peerBusy = kcp.remoteWindow == 0;
+    if (stuck && !peerBusy && elapsed.inSeconds >= 25) {
       addLog(
         'Controller non risponde da ${elapsed.inSeconds}s: chiudo la sessione.',
       );
@@ -663,6 +705,7 @@ class PhoneHostService extends ChangeNotifier {
 
   void _handleAppMessage(Uint8List msg) {
     if (msg.isEmpty) return;
+    _lastPeerKcpAt = DateTime.now();
     final bd = ByteData.sublistView(msg);
     switch (msg[0]) {
       case RvProtocol.msgInputEvent:
@@ -809,10 +852,7 @@ class PhoneHostService extends ChangeNotifier {
       _requestKeyframe();
       return;
     }
-    final budgetBytes = (targetBitrateKbps * 1000 / 8 * 1.2)
-        .round()
-        .clamp(120000, 1200000);
-    if (!frame.keyframe && kcp.pendingSendBytes > budgetBytes) {
+    if (!frame.keyframe && kcp.pendingSendBytes > _inFlightBudgetBytes) {
       _dropUntilKeyframe = true;
       _requestKeyframe();
       return;
@@ -832,6 +872,12 @@ class PhoneHostService extends ChangeNotifier {
     if (kcp.send(appMsg, keyframe: frame.keyframe, fec: true)) {
       if (frame.keyframe) {
         _dropUntilKeyframe = false;
+        // Tolleranza keyframe nel QoS: senza, i P-frame subito dopo l'IDR
+        // verrebbero scartati e ripartirebbe una tempesta di nuovi IDR.
+        _keyframeAllowanceBytes = appMsg.length;
+        _keyframeBudgetUntil = DateTime.now().add(
+          const Duration(milliseconds: 1200),
+        );
         _keyframeCount++;
         debugPrint(
           '[HOST-PHONE] keyframe seq=$seq ${frame.width}x${frame.height} '
@@ -939,6 +985,9 @@ class PhoneHostService extends ChangeNotifier {
     _kcp = null;
     _lastAckUna = null;
     _lastAckAt = DateTime.now();
+    _lastPeerKcpAt = DateTime.now();
+    _keyframeAllowanceBytes = 0;
+    _keyframeBudgetUntil = DateTime.fromMillisecondsSinceEpoch(0);
     remotePeerId = null;
     activeConvId = null;
     _peerDirectIp = null;

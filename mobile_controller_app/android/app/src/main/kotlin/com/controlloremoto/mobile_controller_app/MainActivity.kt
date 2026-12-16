@@ -549,7 +549,8 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
         }
         mediaCodec = null
-        currentCodecType = 0
+        // currentCodecType/Width/Height e lastCsd restano: onSurfaceAvailable
+        // li usa per ricreare il decoder quando la surface torna disponibile.
     }
 
     private fun findDecoderForMime(mime: String): String? {

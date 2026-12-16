@@ -14,60 +14,130 @@ void main() {
     expect(recovered, equals(b));
   });
 
-  test('un segmento perso viene ricostruito dalla parità', () {
-    const mss = 1200 - KcpSession.overhead;
+  test('il mittente invia parità FEC per i frame video', () {
+    final packets = <Uint8List>[];
+    final kcp = KcpSession(
+      convId: 7,
+      outputCallback: packets.add,
+      mtu: 1200,
+      intervalMs: 5,
+    );
+    kcp.setSendBudget(8000000);
+    kcp.fecGroupSize = 8;
+
+    const mss = 1200 - KcpSession.headerSize;
     final data = Uint8List(mss * 20);
     for (int i = 0; i < data.length; i++) {
-      data[i] = (i * 17 + 3) & 0xFF;
+      data[i] = (i * 31 + 7) & 0xFF;
     }
+    expect(kcp.send(data, fec: true), isTrue);
+    kcp.flush();
 
-    final wire = <Uint8List>[];
-    final sender = KcpSession(conv: 9, onOutput: wire.add, mtu: 1200);
-    final receiver = KcpSession(conv: 9, onOutput: (_) {}, mtu: 1200);
-
-    expect(sender.send(data), 0);
-    sender.update(1000);
-
-    // Individua il datagramma che contiene il segmento SN=3 e simulane la
-    // perdita: è il primo segmento del gruppo FEC 0..7.
-    int droppedIndex = -1;
-    for (int i = 0; i < wire.length; i++) {
-      final bd = ByteData.sublistView(wire[i]);
-      if (wire[i].length >= KcpSession.overhead &&
-          bd.getUint8(4) == KcpSession.cmdPush &&
-          bd.getUint32(12, Endian.little) == 3) {
-        droppedIndex = i;
-        break;
+    final pushes = <int, Uint8List>{};
+    final fecs = <int, ({int count, int firstFrg, Uint8List parity})>{};
+    for (final packet in packets) {
+      final bd = ByteData.sublistView(packet);
+      int offset = 0;
+      while (offset + KcpSession.headerSize <= packet.length) {
+        final cmd = bd.getUint8(offset + 4);
+        final frg = bd.getUint8(offset + 5);
+        final sn = bd.getUint32(offset + 12, Endian.little);
+        final una = bd.getUint32(offset + 16, Endian.little);
+        final len = bd.getUint32(offset + 20, Endian.little);
+        final payload = packet.sublist(
+          offset + KcpSession.headerSize,
+          offset + KcpSession.headerSize + len,
+        );
+        if (cmd == KcpSession.cmdPush) pushes[sn] = payload;
+        if (cmd == KcpSession.cmdFec) {
+          fecs[sn] = (count: frg, firstFrg: una, parity: payload);
+        }
+        offset += KcpSession.headerSize + len;
       }
     }
-    expect(droppedIndex, isNot(-1));
 
-    for (int i = 0; i < wire.length; i++) {
-      if (i == droppedIndex) continue;
-      receiver.input(wire[i]);
+    expect(fecs, isNotEmpty);
+    final base = fecs.keys.first;
+    final entry = fecs[base]!;
+    expect(entry.count, 8);
+    expect(entry.firstFrg, 19);
+
+    final present = <Uint8List>[];
+    for (int i = 0; i < entry.count; i++) {
+      if (i == 3) continue;
+      present.add(pushes[base + i]!);
     }
-    expect(receiver.recv(), isNull);
+    final recovered = KcpFec.recover(entry.parity, present);
+    expect(recovered, equals(pushes[base + 3]));
 
-    // Parità del gruppo 0..7, come la invierebbe il PC.
-    final parity = KcpFec.parity(
-      [for (int i = 0; i < 8; i++) data.sublist(i * mss, (i + 1) * mss)],
-      mss,
+    kcp.dispose();
+  });
+
+  test('un keyframe 1080p da 240 KB viaggia intero con FEC incrementale', () async {
+    const mss = 1200 - KcpSession.headerSize;
+    final payload = Uint8List(240 * 1024);
+    for (int i = 0; i < payload.length; i++) {
+      payload[i] = (i * 13 + 5) & 0xFF;
+    }
+    final wire = <Uint8List>[];
+    final received = <Uint8List>[];
+    late KcpSession host;
+    late KcpSession phone;
+    phone = KcpSession(
+      convId: 0x1080,
+      outputCallback: (pkt) => host.input(pkt),
+      onMessageReceived: received.add,
+      mtu: 1200,
+      intervalMs: 5,
     );
-    final packet = Uint8List(KcpSession.overhead + mss);
-    final bd = ByteData.sublistView(packet);
-    bd.setUint32(0, 9, Endian.little);
-    bd.setUint8(4, KcpSession.cmdFec);
-    bd.setUint8(5, 8); // segmenti coperti
-    bd.setUint16(6, 256, Endian.little);
-    bd.setUint32(8, 0, Endian.little);
-    bd.setUint32(12, 0, Endian.little); // base SN
-    bd.setUint32(16, 19, Endian.little); // frg del primo segmento
-    bd.setUint32(20, mss, Endian.little);
-    packet.setRange(KcpSession.overhead, packet.length, parity);
-    receiver.input(packet);
+    host = KcpSession(
+      convId: 0x1080,
+      outputCallback: (pkt) {
+        wire.add(pkt);
+        phone.input(pkt);
+      },
+      mtu: 1200,
+      intervalMs: 5,
+    );
+    host.setSendBudget(8000000);
+    host.maxQueuedBytes = 1000000;
+    host.fecGroupSize = 8;
 
-    final message = receiver.recv();
-    expect(message, isNotNull);
-    expect(message, equals(data));
+    expect(payload.length ~/ mss, greaterThan(200));
+    expect(host.send(payload, keyframe: true, fec: true), isTrue);
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (received.isEmpty && DateTime.now().isBefore(deadline)) {
+      host.flush();
+      phone.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(received.length, 1);
+    expect(received.first, equals(payload));
+    // La parità deve partire insieme ai primi gruppi, non solo a fine frame.
+    final fecCount = wire.where(
+      (p) => p.length > 4 && p[4] == KcpSession.cmdFec,
+    ).length;
+    expect(fecCount, greaterThanOrEqualTo(25));
+    host.dispose();
+    phone.dispose();
+  });
+
+  test('senza FEC non ci sono pacchetti di parità', () {
+    final packets = <Uint8List>[];
+    final kcp = KcpSession(
+      convId: 8,
+      outputCallback: packets.add,
+      mtu: 1200,
+      intervalMs: 5,
+    );
+    kcp.setSendBudget(8000000);
+    final data = Uint8List((1200 - KcpSession.headerSize) * 10);
+    expect(kcp.send(data, fec: true), isTrue);
+    kcp.flush();
+    final hasFec = packets.any(
+      (p) => p.length > 4 && p[4] == KcpSession.cmdFec,
+    );
+    expect(hasFec, isFalse);
+    kcp.dispose();
   });
 }

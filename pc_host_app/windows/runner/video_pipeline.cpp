@@ -150,6 +150,11 @@ bool VideoPipeline::InitDxgi() {
     const std::wstring name = adesc.Description;
     if (name.find(L"VMware") != std::wstring::npos ||
         name.find(L"VirtualBox") != std::wstring::npos ||
+        name.find(L"Hyper-V") != std::wstring::npos ||
+        name.find(L"QXL") != std::wstring::npos ||
+        name.find(L"Virtio") != std::wstring::npos ||
+        name.find(L"Standard VGA") != std::wstring::npos ||
+        name.find(L"Microsoft Basic") != std::wstring::npos ||
         name.find(L"Basic Render") != std::wstring::npos ||
         name.find(L"Basic Display") != std::wstring::npos) {
       adapter->Release();
@@ -837,7 +842,10 @@ bool VideoPipeline::StartEncoder(std::string* error) {
       // Intel Quick Sync: preset veryfast, nessun look-ahead, profondità 1
       // (niente coda di frame), nessun B-frame, CBR senza ritardo.
       cmd += hevc ? L"hevc_qsv" : L"h264_qsv";
-      cmd += L" -preset veryfast -look_ahead 0 -async_depth 1 -bf 0 -aud 1";
+      cmd += L" -preset veryfast -async_depth 1 -bf 0 -aud 1";
+      // -look_ahead esiste solo in h264_qsv: in hevc_qsv l'opzione veniva
+      // ignorata (warning) e il look-ahead hardware restava attivo.
+      if (!hevc) cmd += L" -look_ahead 0";
       cmd += L" -low_delay_brc 1 -forced_idr 1";
       cmd += rate_args(vbv_kbits);
       if (hevc) {
@@ -866,7 +874,12 @@ bool VideoPipeline::StartEncoder(std::string* error) {
       // di x264 e come fa Sunshine: così ogni keyframe è autosufficiente e il
       // decoder del telefono/PC può configurarsi anche dopo un cambio codec o
       // una PLI (senza, MediaCodec restava senza csd -> nero/errore).
-      cmd += L" -header_insertion_mode 2";
+      // -header_insertion_mode esiste solo in hevc_amf: in h264_amf veniva
+      // ignorata e il parser Annex-B del PC (ParseAnnexB) già antepone i
+      // parameter_sets_ a ogni keyframe. -forced_idr 1 è obbligatorio in AMF
+      // (default false): senza, la PLI non produce un IDR vero.
+      if (hevc) cmd += L" -header_insertion_mode 2";
+      cmd += L" -forced_idr 1";
       cmd += rate_args(vbv_kbits);
       if (hevc) {
         cmd += L" -profile:v main";
@@ -1315,6 +1328,9 @@ void VideoPipeline::CaptureLoop() {
   // frame veniva perso o duplicato: era il judder che restava anche con
   // l'fps a 60. Ora il frame rate del video è esattamente quello del desktop.
   auto next_allowed = std::chrono::steady_clock::now();
+  // Frame consecutivi senza cambi in modalità GDI (VM): si riduce il
+  // ritmo di cattura per non bruciare CPU con BitBlt+copia+confronto.
+  int gdi_static_frames = 0;
   if (feed_fps_.load() <= 0) feed_fps_ = fps_.load();
 
   while (running_.load()) {
@@ -1416,8 +1432,20 @@ void VideoPipeline::CaptureLoop() {
     // Dopo un desktop fermo si riparte subito; altrimenti il prossimo frame
     // può partire un frame interval dopo l'inizio di questa cattura, così la
     // fase resta agganciata al compositor invece di inseguirlo.
-    next_allowed = (idle && !gdi_mode_) ? std::chrono::steady_clock::now()
-                                        : t_capture0 + frame_interval;
+    if (idle && !gdi_mode_) {
+      gdi_static_frames = 0;
+      next_allowed = std::chrono::steady_clock::now();
+    } else if (gdi_mode_ && !has_update) {
+      // Desktop fermo in VM: si interroga a 20 Hz invece che al frame rate
+      // pieno. Al primo pixel cambiato si torna subito al ritmo normale.
+      if (gdi_static_frames < 60) ++gdi_static_frames;
+      const int poll_fps = gdi_static_frames > 6 ? 20 : slot_fps;
+      next_allowed = t_capture0 +
+          std::chrono::microseconds(1000000 / std::max(1, poll_fps));
+    } else {
+      if (gdi_mode_) gdi_static_frames = 0;
+      next_allowed = t_capture0 + frame_interval;
+    }
     // Se lo schermo ha cambiato risoluzione (es. ingrandito o modalità
     // diversa) l'encoder in esecuzione ha una pipe di un'altra dimensione:
     // va riavviato con le nuove dimensioni prima di scrivere altri frame.

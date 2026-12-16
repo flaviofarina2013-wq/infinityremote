@@ -1,199 +1,290 @@
+import 'dart:async';
 import 'dart:collection';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'kcp_fec.dart';
 
-/// Implementazione KCP (ARQ veloce a bassa latenza) in puro Dart,
-/// compatibile al 100% con il formato wire standard KCP (24 byte header, Little Endian).
-/// Identica a `pc_host_app/lib/network/kcp_transport.dart`.
+/// Motore KCP ARQ a bassa latenza (compatibile binariamente con standard ikcp).
+///
+/// Rispetto a un KCP "puro" aggiunge le tre cose che rendono stabile il frame
+/// rate su reti con jitter (Wi-Fi, VPN mesh, relay), le stesse che fanno
+/// Moonlight/Sunshine e il pacer di WebRTC:
+///
+/// 1. **Pacing** (RFC 8085 §3.1.6): un frame non esce come una raffica alla
+///    velocità della linea. Le raffiche riempiono i buffer del kernel e, su
+///    WireGuard/Tailscale, la coda interna del tunnel: da lì perdite a
+///    raffica, ritrasmissioni e frame rate che oscilla.
+/// 2. **Finestra adattiva**: la finestra era fissa a 48 segmenti (≈64 KB). La
+///    banda utilizzabile non può superare finestra/RTT: sopra i ~40 ms di RTT
+///    (VPN mesh, relay, WAN) 64 KB non bastano nemmeno per 8 Mbps e la coda
+///    non si svuota mai. Ora la finestra è almeno il bandwidth-delay product.
+/// 3. **Coda limitata**: quando la rete non tiene il passo i messaggi nuovi
+///    vengono *rifiutati* invece di accodarsi (il chiamante scarta il frame),
+///    così la latenza resta piatta invece di crescere fino al timeout.
 class KcpSession {
-  static const int overhead = 24;
   static const int cmdPush = 81;
   static const int cmdAck = 82;
   static const int cmdWask = 83;
   static const int cmdWins = 84;
-  /// Parità FEC: `sn` = primo SN coperto, `frg` = quanti segmenti copre,
-  /// `una` = `frg` del primo segmento coperto.
+  /// Segmento di parità FEC: `sn` = primo SN coperto, `frg` = quanti
+  /// segmenti copre, `una` = `frg` del primo segmento coperto (per ricostruire
+  /// il numero di frammento di quello perso).
   static const int cmdFec = 85;
+  static const int headerSize = 24;
+  static const int overhead = headerSize;
 
-  static const int rtoNdl = 30;
-  static const int rtoMin = 100;
-  static const int rtoDef = 200;
-  static const int rtoMax = 60000;
+  final int convId;
+  final int mtu;
+  final int intervalMs;
+  final int fastResend;
+  final bool noCwnd;
+  final void Function(Uint8List datagram) outputCallback;
+  final void Function(Uint8List message)? onMessageReceived;
 
-  static const int wndSnd = 48;
+  /// Finestra di invio iniziale (segmenti da ≈1326 B). Vale finché l'app non
+  /// comunica il bitrate con [setSendBudget]: dopo, la finestra è calcolata
+  /// dal bandwidth-delay product.
+  static const int sndWndMax = 48;
 
-  /// Deve contenere un intero frame ricevuto (un keyframe può superare i 200
-  /// segmenti): una finestra più piccola blocca il riassemblaggio.
-  static const int wndRcv = 256;
+  /// Limiti della finestra adattiva.
+  static const int _minAdaptiveWnd = 24;
+  static const int _maxAdaptiveWnd = 256;
 
-  final int conv;
-  final void Function(Uint8List datagram) onOutput;
+  /// Finestra di burst del pacer: quanti millisecondi di dati possono
+  /// accumularsi come credito. A 60 fps un frame vale ~17 ms di flusso: con
+  /// una finestra più corta il frame si fermava a metà e la parte restante
+  /// usciva al tick successivo, quindi ogni frame arrivava al telefono con
+  /// qualche ms di ritardo variabile (micro-scatti anche con la rete libera).
+  static const int _pacerBurstMs = 20;
 
-  int mtu;
-  late int mss;
-  int sndUna = 0;
-  int sndNxt = 0;
-  int rcvNxt = 0;
+  /// Credito extra massimo concesso a un keyframe. Un IDR è 3-8 volte un
+  /// P-frame: con il solo budget del pacer impiegava decine di ms a uscire e,
+  /// siccome KCP consegna in ordine, il video si fermava per tutto quel tempo.
+  /// Il burst però deve essere proporzionale alla banda: 48 KB fissi su un
+  /// collegamento da 1 Mbps sono 0,4 s di dati buttati in rete in un colpo,
+  /// cioè perdite e ritrasmissioni proprio sul keyframe.
+  static const int _keyframeBurstMaxBytes = 48 * 1024;
 
-  int rxSsthresh = 2;
-  int rxRttval = 0;
-  int rxSrtt = 0;
-  int rxRto = rtoDef;
-  int rxMinrto = rtoNdl;
+  /// Finestra di ricezione annunciata al peer (in segmenti).
+  /// Deve poter contenere un intero frame: con 1200 B per segmento 256
+  /// segmenti coprono ~300 KB, cioè il massimo di un keyframe 1080p (limitato
+  /// dall'encoder a 250 KB). Se la finestra è più piccola il ricevente non
+  /// riesce a riassemblare il frame e la sessione si blocca.
+  static const int rcvWndSize = 256;
 
-  int sndWnd = wndSnd;
-  int rcvWnd = wndRcv;
-  int rmtWnd = wndRcv;
-  int cwnd = 1;
-  int incr = 0;
+  late final int mss;
+  int _sndUna = 0;
+  int _sndNxt = 0;
+  int _rcvNxt = 0;
+  int _rmtWnd = sndWndMax;
+  final int _cwnd = 256;
+  final int _rcvWnd = rcvWndSize;
 
-  int current = 0;
-  int interval = 10;
-  int tsFlush = 10;
-  int fastResend = 2;
-  int fastLimit = 5;
-  bool noCwnd = true;
-  bool streamMode = false;
-  int xmit = 0;
-  int deadLink = 20;
-  bool isDead = false;
+  int _rxSrtt = 0;
+  int _rxRttval = 0;
+  int _rxRto = 100;
+  // RTO minimo 100 ms (era 40): con RTT basso e jitter Wi-Fi, o durante il
+  // burst di un keyframe 1080p (250 KB a 1,5x il bitrate), 40 ms facevano
+  // partire decine di ritrasmissioni inutili al secondo. Il recupero vero
+  // resta affidato a FEC (nessun RTT) e fast-resend (2 ACK); l'RTO è solo
+  // l'ultima risorsa per la coda di un frame.
+  final int _rxMinRto = 100;
+  /// RTT minimo osservato (con risalita lenta): la differenza con l'RTT
+  /// attuale è il ritardo in coda, il segnale che usa WebRTC per capire che
+  /// la rete è satura prima che i pacchetti si perdano.
+  int _rxSrttMin = 0;
 
-  final ListQueue<_KcpSegment> _sndQueue = ListQueue();
+  final Queue<_KcpSegment> _sndQueue = Queue();
   final List<_KcpSegment> _sndBuf = [];
   final List<_KcpSegment> _rcvBuf = [];
-  final ListQueue<_KcpSegment> _rcvQueue = ListQueue();
-  final List<int> _ackList = []; // coppie [sn, ts]
+  final Queue<_KcpSegment> _rcvQueue = Queue();
+  final List<int> _ackList = [];
 
-  /// Parità FEC in attesa: base SN -> (numero segmenti, frg del primo,
-  /// parità).
-  final Map<int, _FecEntry> _fecPending = {};
-  /// Ultimi segmenti pieni consegnati: servono per ricostruire un segmento
-  /// perso quando gli altri del gruppo sono già stati consegnati.
-  final ListQueue<_RecentSeg> _recent = ListQueue();
-  static const int _recentMax = 512;
+  Timer? _tickTimer;
+  int _packetsSent = 0;
+  int _packetsRetransmitted = 0;
+  int _rtoResends = 0;
+  int _fastResends = 0;
+  int _bytesSent = 0;
 
-  late Uint8List _buffer;
-  int _probe = 0;
-  int _tsProbe = 0;
-  int _probeWait = 0;
-  bool _updated = false;
+  // --- Pacing e finestra adattiva -----------------------------------------
+  /// Byte/ms del flusso video (0 = pacing disattivo). Include già il margine
+  /// per i keyframe: è la velocità con cui il pacer fa uscire i byte.
+  double _bytesPerMs = 0;
+  double _creditBytes = 0;
+  int _lastCreditMs = 0;
+  int _sndWnd = sndWndMax;
+
+  /// Byte non ancora confermati (coda + in volo): è il segnale di congestione
+  /// usato dal chiamante per scartare i frame.
+  int _queuedBytes = 0;
+
+  /// Se > 0, [send] rifiuta i messaggi nuovi quando i byte non confermati
+  /// superano questo valore. Il chiamante deve scartare il frame: accodarlo
+  /// aggiungerebbe solo ritardo.
+  int maxQueuedBytes = 0;
 
   KcpSession({
-    required this.conv,
-    required this.onOutput,
+    required this.convId,
+    required this.outputCallback,
+    this.onMessageReceived,
     this.mtu = 1200,
-    this.interval = 10,
+    this.intervalMs = 5,
     this.fastResend = 2,
     this.noCwnd = true,
   }) {
-    mss = mtu - overhead;
-    _buffer = Uint8List((mtu + overhead) * 3);
-    tsFlush = interval;
-  }
-
-  /// Invia una sonda UDP `cmdWask` (24B) utile durante lo hole punching P2P
-  void sendWindowProbe() {
-    final seg = _KcpSegment(
-      conv: conv,
-      cmd: cmdWask,
-      wnd: _wndUnused(),
-      una: rcvNxt,
+    mss = mtu - headerSize;
+    _tickTimer = Timer.periodic(
+      Duration(milliseconds: intervalMs),
+      (_) => flush(),
     );
-    final out = Uint8List(overhead);
-    seg.encode(out, 0);
-    onOutput(out);
   }
 
-  /// Accoda un messaggio applicativo da inviare tramite KCP
-  int send(Uint8List data) {
-    if (data.isEmpty) return -1;
-    int count = data.length <= mss ? 1 : ((data.length + mss - 1) ~/ mss);
-    if (count >= wndRcv) return -2;
+  int get rttMs => _rxSrtt > 0 ? _rxSrtt : _rxRto;
+  int get rxSrtt => rttMs;
+  int get minRttMs => _rxSrttMin > 0 ? _rxSrttMin : rttMs;
+  int get queueDelayMs {
+    final min = minRttMs;
+    return rttMs > min ? rttMs - min : 0;
+  }
 
+  /// Dimensione del gruppo FEC (0 = spento). Si attiva solo quando il peer
+  /// dichiara di supportarlo e la rete perde pacchetti: su una LAN pulita non
+  /// costa banda.
+  int fecGroupSize = 0;
+  int _msgIdSeq = 0;
+  final Map<int, _FecPlan> _fecPlans = {};
+  final List<Uint8List> _fecOut = [];
+  // Ricezione FEC (usata dal controller PC e dai test): parità in attesa e
+  // ultimi segmenti pieni consegnati per ricostruire il segmento mancante.
+  final Map<int, _FecEntry> _fecPending = {};
+  final ListQueue<_RecentSeg> _recent = ListQueue();
+  static const int _recentMax = 512;
+  int get packetsSent => _packetsSent;
+  int get packetsRetransmitted => _packetsRetransmitted;
+  int get rtoResends => _rtoResends;
+  int get fastResends => _fastResends;
+  int get bytesSent => _bytesSent;
+  int get pendingSendSegments => _sndQueue.length + _sndBuf.length;
+  int get pendingSendBytes => _queuedBytes;
+  int get sendUna => _sndUna;
+  int get sendNxt => _sndNxt;
+  int get sendBufLen => _sndBuf.length;
+  int get sendQueueLen => _sndQueue.length;
+  int get remoteWindow => _rmtWnd;
+  int get sendWindow => _sndWnd;
+
+  /// Dimensione attuale di un segmento in byte (header compreso).
+  int get segmentBytes => mss + headerSize;
+
+  int _nowMs() => DateTime.now().millisecondsSinceEpoch & 0xFFFFFFFF;
+
+  /// Dimensiona pacing e finestra sul bitrate del flusso video.
+  ///
+  /// [bitsPerSecond] è il bitrate target del video. Il pacer esce a 1,5x per
+  /// lasciare spazio ai keyframe (che sono 2-3x la media) senza accumulare
+  /// ritardo: la stessa scelta di WebRTC (media rate × moltiplicatore) e del
+  /// video pacing di Sunshine.
+  void setSendBudget(int bitsPerSecond) {
+    if (bitsPerSecond <= 0) {
+      _bytesPerMs = 0;
+      _creditBytes = 0;
+      _lastCreditMs = 0;
+      _sndWnd = sndWndMax;
+      return;
+    }
+    _bytesPerMs = bitsPerSecond / 8000.0 * 1.5;
+    // Il credito accumulato col bitrate vecchio non deve diventare un burst.
+    final cap = _bytesPerMs * _pacerBurstMs + mss + headerSize;
+    if (_creditBytes > cap) _creditBytes = cap;
+    _recomputeWindow();
+  }
+
+  /// Finestra = bandwidth-delay product + 25% di margine, così la finestra non
+  /// è mai il collo di bottiglia; il tetto di 256 segmenti evita di costruire
+  /// secondi di ritardo su un link che ha rallentato all'improvviso.
+  void _recomputeWindow() {
+    if (_bytesPerMs <= 0) {
+      _sndWnd = sndWndMax;
+      return;
+    }
+    final srtt = (_rxSrtt > 0 ? _rxSrtt : 50).toDouble();
+    final bdpBytes = _bytesPerMs * srtt * 1.25;
+    final segments = (bdpBytes / (mss + headerSize)).ceil();
+    _sndWnd = segments.clamp(_minAdaptiveWnd, _maxAdaptiveWnd);
+  }
+
+  /// [keyframe] concede un burst limitato al messaggio: da usare per gli IDR,
+  /// che altrimenti resterebbero fermi nella coda del pacer.
+  bool send(Uint8List data, {bool keyframe = false, bool fec = false}) {
+    if (data.isEmpty) return false;
+    final count = (data.length + mss - 1) ~/ mss;
+    if (count > 255) {
+      return false;
+    }
+    // Backpressure: con la coda piena un messaggio nuovo diventerebbe solo
+    // ritardo. Il chiamante scarta il frame e chiede un keyframe: è la
+    // politica di Sunshine/Moonlight (bounded queue + on-demand IDR).
+    if (maxQueuedBytes > 0 && _queuedBytes >= maxQueuedBytes) {
+      return false;
+    }
+
+    final msgId = ++_msgIdSeq;
+    final List<_KcpSegment> msgSegments = [];
     int offset = 0;
     for (int i = 0; i < count; i++) {
-      final size = min(mss, data.length - offset);
+      final size = (data.length - offset) > mss ? mss : (data.length - offset);
+      final fragPayload = Uint8List.sublistView(data, offset, offset + size);
       final seg = _KcpSegment(
-        conv: conv,
+        conv: convId,
         cmd: cmdPush,
-        frg: streamMode ? 0 : (count - i - 1),
-        data: Uint8List.fromList(data.sublist(offset, offset + size)),
+        frg: count - i - 1,
+        data: Uint8List.fromList(fragPayload),
       );
-      _sndQueue.addLast(seg);
+      seg.msgId = msgId;
+      _sndQueue.add(seg);
+      msgSegments.add(seg);
+      _queuedBytes += size;
       offset += size;
     }
-    return 0;
+    if (fec && fecGroupSize >= 2 && count >= 2) {
+      // Solo i frammenti pieni partecipano alla parità: il ricevente sa che
+      // il segmento ricostruito è lungo [mss]. I gruppi vengono emessi appena
+      // i loro segmenti entrano nella finestra, non a fine frame: a 1080p un
+      // keyframe può avere 200+ frammenti e la finestra può essere più piccola.
+      _fecPlans[msgId] = _FecPlan(
+        msgSegments
+            .where((s) => s.data.length == mss)
+            .toList(growable: false),
+        count,
+        fecGroupSize,
+      );
+    }
+    _refillCredit(_nowMs());
+    if (keyframe && _bytesPerMs > 0) {
+      // Burst proporzionale alla banda: 16 ms di flusso, tra 8 e 48 KB.
+      final double extra = (_bytesPerMs * 16)
+          .clamp(8 * 1024, _keyframeBurstMaxBytes)
+          .toDouble();
+      final burstCap = _bytesPerMs * _pacerBurstMs + mss + extra;
+      _creditBytes += extra;
+      if (_creditBytes > burstCap) _creditBytes = burstCap;
+    }
+    flush();
+    return true;
   }
 
-  int get recvQueueDepth => _rcvQueue.length;
-  int get recvBufDepth => _rcvBuf.length;
-  int get pendingAcks => _ackList.length ~/ 2;
-  int get peekSizeDebug => _peekSize();
-  int get firstFrgDebug => _rcvQueue.isEmpty ? -1 : _rcvQueue.first.frg;
-
-  /// Estrae il prossimo messaggio completo riassemblato dal buffer di ricezione
-  Uint8List? recv() {
-    if (_rcvQueue.isEmpty) return null;
-    final peekSize = _peekSize();
-    if (peekSize < 0) return null;
-
-    final recover = _rcvQueue.length >= rcvWnd;
-    final out = Uint8List(peekSize);
+  void input(Uint8List datagram) {
+    if (datagram.length < headerSize) return;
+    final bd = ByteData.sublistView(datagram);
     int offset = 0;
+    final now = _nowMs();
+    bool hasAck = false;
+    int maxAckSn = 0;
 
-    while (_rcvQueue.isNotEmpty) {
-      final seg = _rcvQueue.removeFirst();
-      out.setRange(offset, offset + seg.data.length, seg.data);
-      offset += seg.data.length;
-      if (seg.frg == 0) break;
-    }
-
-    while (_rcvBuf.isNotEmpty) {
-      final seg = _rcvBuf.first;
-      if (seg.sn == rcvNxt && _rcvQueue.length < rcvWnd) {
-        _rcvBuf.removeAt(0);
-        _rcvQueue.addLast(seg);
-        rcvNxt++;
-      } else {
-        break;
-      }
-    }
-
-    if (_rcvQueue.length < rcvWnd && recover) {
-      _probe |= 2;
-    }
-    return out;
-  }
-
-  int _peekSize() {
-    if (_rcvQueue.isEmpty) return -1;
-    final first = _rcvQueue.first;
-    if (first.frg == 0) return first.data.length;
-    if (_rcvQueue.length < first.frg + 1) return -1;
-
-    int length = 0;
-    for (final seg in _rcvQueue) {
-      length += seg.data.length;
-      if (seg.frg == 0) break;
-    }
-    return length;
-  }
-
-  /// Alimenta KCP con un datagramma UDP grezzo ricevuto dal peer o dal relay
-  int input(Uint8List data) {
-    if (data.length < overhead) return -1;
-    final bd = ByteData.sublistView(data);
-    final prevUna = sndUna;
-    int maxAck = 0;
-    int latestTs = 0;
-    bool flag = false;
-    int offset = 0;
-
-    while (data.length - offset >= overhead) {
-      final segConv = bd.getUint32(offset, Endian.little);
-      if (segConv != conv) return -1;
+    while (offset + headerSize <= datagram.length) {
+      final conv = bd.getUint32(offset, Endian.little);
+      if (conv != convId) return;
 
       final cmd = bd.getUint8(offset + 4);
       final frg = bd.getUint8(offset + 5);
@@ -202,344 +293,457 @@ class KcpSession {
       final sn = bd.getUint32(offset + 12, Endian.little);
       final una = bd.getUint32(offset + 16, Endian.little);
       final len = bd.getUint32(offset + 20, Endian.little);
-      offset += overhead;
+      offset += headerSize;
 
-      if (data.length - offset < len) return -2;
-      if (cmd != cmdPush &&
-          cmd != cmdAck &&
-          cmd != cmdWask &&
-          cmd != cmdWins &&
-          cmd != cmdFec) {
-        return -3;
+      if (offset + len > datagram.length) break;
+
+      _rmtWnd = wnd;
+      // In cmdFec il campo una contiene il primo frg del gruppo, non un ACK:
+      // non va mai passato a _parseUna o scarterebbe segmenti in volo.
+      if (cmd != cmdFec) {
+        _parseUna(una);
+        _shrinkBuf();
       }
 
-      rmtWnd = wnd;
-      _parseUna(una);
-      _shrinkBuf();
-
       if (cmd == cmdAck) {
-        final diff = _timeDiff(current, ts);
-        if (diff >= 0) {
-          _updateAck(diff);
+        final rtt = _timeDiff(now, ts);
+        if (rtt >= 0 && rtt < 10000) {
+          _updateRto(rtt);
         }
         _parseAck(sn);
         _shrinkBuf();
-        if (!flag) {
-          flag = true;
-          maxAck = sn;
-          latestTs = ts;
-        } else if (_timeDiff(sn, maxAck) > 0) {
-          maxAck = sn;
-          latestTs = ts;
+        if (!hasAck || _timeDiff(sn, maxAckSn) > 0) {
+          hasAck = true;
+          maxAckSn = sn;
         }
       } else if (cmd == cmdPush) {
-        if (_timeDiff(sn, rcvNxt + rcvWnd) < 0) {
-          _ackPush(sn, ts);
-          if (_timeDiff(sn, rcvNxt) >= 0) {
+        if (_timeDiff(sn, _rcvNxt + _rcvWnd) < 0) {
+          _ackList.add(sn);
+          _ackList.add(ts);
+          if (_timeDiff(sn, _rcvNxt) >= 0) {
             final payload = Uint8List.fromList(
-              data.sublist(offset, offset + len),
+              Uint8List.sublistView(datagram, offset, offset + len),
             );
-            final seg = _KcpSegment(
-              conv: segConv,
-              cmd: cmd,
-              frg: frg,
-              wnd: wnd,
-              ts: ts,
-              sn: sn,
-              una: una,
-              data: payload,
+            _parseData(
+              _KcpSegment(
+                conv: conv,
+                cmd: cmd,
+                frg: frg,
+                wnd: wnd,
+                ts: ts,
+                sn: sn,
+                una: una,
+                data: payload,
+              ),
             );
-            _parseData(seg);
           }
         }
       } else if (cmd == cmdFec) {
-        _storeFec(sn, frg, una, data.sublist(offset, offset + len));
+        _storeFec(
+          sn,
+          frg,
+          una,
+          Uint8List.fromList(Uint8List.sublistView(datagram, offset, offset + len)),
+        );
       } else if (cmd == cmdWask) {
-        _probe |= 1;
+        _sendControlPacket(cmdWins, now);
       } else if (cmd == cmdWins) {
-        // finestra remota aggiornata
+        // Finestra remota aggiornata
       }
 
       offset += len;
     }
 
-    if (flag) {
-      _parseFastack(maxAck, latestTs);
+    if (hasAck) {
+      _parseFastAck(maxAckSn);
     }
+
     _tryFecRecover();
-
-    if (_timeDiff(sndUna, prevUna) > 0 && cwnd < rmtWnd) {
-      if (cwnd < rxSsthresh) {
-        cwnd++;
-        incr += mss;
-      } else {
-        if (incr < mss) incr = mss;
-        incr += (mss * mss) ~/ incr + (mss ~/ 16);
-        if ((cwnd + 1) * mss <= incr) {
-          cwnd = (incr + mss - 1) ~/ (mss > 0 ? mss : 1);
-        }
-      }
-      if (cwnd > rmtWnd) {
-        cwnd = rmtWnd;
-        incr = rmtWnd * mss;
-      }
-    }
-
-    return 0;
+    _deliverReadyMessages();
   }
 
-  void update(int currentMs) {
-    current = currentMs;
-    if (!_updated) {
-      _updated = true;
-      tsFlush = current;
-    }
-    int slap = _timeDiff(current, tsFlush);
-    if (slap >= 10000 || slap < -10000) {
-      tsFlush = current;
-      slap = 0;
-    }
-    if (slap >= 0) {
-      tsFlush += interval;
-      if (_timeDiff(current, tsFlush) >= 0) {
-        tsFlush = current + interval;
+  void _deliverReadyMessages() {
+    while (true) {
+      // Promuove i segmenti in ordine arrivati fuori sequenza: dopo aver
+      // svuotato la coda di consegna la finestra si libera, e senza questa
+      // promozione i segmenti gia' in _rcvBuf resterebbero fermi finche' non
+      // arriva un nuovo push (con il mittente che li considera gia' ACKati).
+      while (_rcvBuf.isNotEmpty &&
+          _rcvBuf.first.sn == _rcvNxt &&
+          _rcvQueue.length < _rcvWnd) {
+        _rcvQueue.add(_rcvBuf.removeAt(0));
+        _rcvNxt++;
       }
-      flush();
+      if (_rcvQueue.isEmpty) return;
+      final first = _rcvQueue.first;
+      if (first.frg == 0) {
+        _rcvQueue.removeFirst();
+        onMessageReceived?.call(first.data);
+        continue;
+      }
+
+      final needed = first.frg + 1;
+      if (_rcvQueue.length < needed) return;
+
+      // Controlla che i frammenti siano esattamente needed-1..0: un ultimo
+      // pezzo con frg diverso significa messaggio corrotto/incompleto.
+      bool complete = true;
+      int totalLen = 0;
+      int i = 0;
+      for (final seg in _rcvQueue) {
+        if (i >= needed) break;
+        if (seg.frg != needed - 1 - i) {
+          complete = false;
+          break;
+        }
+        totalLen += seg.data.length;
+        i++;
+      }
+      if (!complete) {
+        // Scarta il primo frammento inutile per non restare bloccati.
+        _rcvQueue.removeFirst();
+        continue;
+      }
+
+      final assembled = Uint8List(totalLen);
+      int pos = 0;
+      for (int j = 0; j < needed; j++) {
+        final seg = _rcvQueue.removeFirst();
+        assembled.setRange(pos, pos + seg.data.length, seg.data);
+        pos += seg.data.length;
+      }
+      onMessageReceived?.call(assembled);
     }
+  }
+
+  /// Accumula il credito del pacer. Il tetto (_pacerBurstMs di dati + un
+  /// segmento) fa sì che dopo una pausa non parta una raffica enorme, ma
+  /// lascia sempre passare almeno un segmento anche ai bitrate bassi.
+  void _refillCredit(int now) {
+    if (_bytesPerMs <= 0) return;
+    if (_lastCreditMs == 0) {
+      _lastCreditMs = now;
+      _creditBytes = _bytesPerMs * _pacerBurstMs;
+      return;
+    }
+    // now e _lastCreditMs sono a 32 bit: la differenza va letta senza segno
+    // per non congelare il pacing al wrap (49,7 giorni) o con l'orologio
+    // indietro (NTP).
+    final dt = (now - _lastCreditMs) & 0xFFFFFFFF;
+    if (dt == 0) return;
+    final cap = _bytesPerMs * _pacerBurstMs + mss + headerSize;
+    if (dt > 0x80000000) {
+      _lastCreditMs = now;
+      _creditBytes = cap;
+      return;
+    }
+    _lastCreditMs = now;
+    _creditBytes += dt * _bytesPerMs;
+    if (_creditBytes > cap) _creditBytes = cap;
   }
 
   void flush() {
-    if (!_updated) return;
-    int offset = 0;
+    final now = _nowMs();
+    _refillCredit(now);
+    final out = BytesBuilder(copy: false);
 
-    void makeSpace(int space) {
-      if (offset + space > mtu) {
-        onOutput(Uint8List.fromList(_buffer.sublist(0, offset)));
-        offset = 0;
+    void flushOut() {
+      if (out.isNotEmpty) {
+        final pkt = out.takeBytes();
+        _packetsSent++;
+        _bytesSent += pkt.length;
+        outputCallback(pkt);
       }
     }
 
-    final seg = _KcpSegment(
-      conv: conv,
-      cmd: cmdAck,
-      wnd: _wndUnused(),
-      una: rcvNxt,
-    );
+    final wnd = _wndUnused();
 
-    // 1. Invio ACK accumulati
-    final ackCount = _ackList.length ~/ 2;
-    for (int i = 0; i < ackCount; i++) {
-      makeSpace(overhead);
-      seg.sn = _ackList[i * 2];
-      seg.ts = _ackList[i * 2 + 1];
-      seg.encode(_buffer, offset);
-      offset += overhead;
+    // Gli ACK escono subito e senza pacing: ritardarli rallenta il peer.
+    for (int i = 0; i + 1 < _ackList.length; i += 2) {
+      if (out.length + headerSize > mtu) {
+        flushOut();
+      }
+      out.add(
+        _encodeHeader(
+          cmd: cmdAck,
+          frg: 0,
+          wnd: wnd,
+          ts: _ackList[i + 1],
+          sn: _ackList[i],
+          una: _rcvNxt,
+          len: 0,
+        ),
+      );
     }
     _ackList.clear();
 
-    // 2. Probe finestra remota se 0
-    if (rmtWnd == 0) {
-      if (_probeWait == 0) {
-        _probeWait = 7000;
-        _tsProbe = current + _probeWait;
-      } else if (_timeDiff(current, _tsProbe) >= 0) {
-        if (_probeWait < 7000) _probeWait = 7000;
-        _probeWait += _probeWait ~/ 2;
-        if (_probeWait > 120000) _probeWait = 120000;
-        _tsProbe = current + _probeWait;
-        _probe |= 1;
-      }
-    } else {
-      _tsProbe = 0;
-      _probeWait = 0;
-    }
-
-    if ((_probe & 1) != 0) {
-      makeSpace(overhead);
-      seg.cmd = cmdWask;
-      seg.encode(_buffer, offset);
-      offset += overhead;
-    }
-    if ((_probe & 2) != 0) {
-      makeSpace(overhead);
-      seg.cmd = cmdWins;
-      seg.encode(_buffer, offset);
-      offset += overhead;
-    }
-    _probe = 0;
-
-    // 3. Sposta segmenti da sndQueue a sndBuf entro la finestra
-    int cwndEffective = min(sndWnd, rmtWnd);
-    if (!noCwnd) {
-      cwndEffective = min(cwnd, cwndEffective);
-    }
-    while (_timeDiff(sndNxt, sndUna + cwndEffective) < 0 &&
+    final cwndLimit = noCwnd ? _rmtWnd : (_rmtWnd < _cwnd ? _rmtWnd : _cwnd);
+    final effectiveWnd = cwndLimit.clamp(1, _sndWnd);
+    while (_timeDiff(_sndNxt, _sndUna + effectiveWnd) < 0 &&
         _sndQueue.isNotEmpty) {
-      final newSeg = _sndQueue.removeFirst();
-      newSeg.conv = conv;
-      newSeg.cmd = cmdPush;
-      newSeg.wnd = seg.wnd;
-      newSeg.ts = current;
-      newSeg.sn = sndNxt++;
-      newSeg.una = rcvNxt;
-      newSeg.resendts = current;
-      newSeg.rto = rxRto;
-      newSeg.fastack = 0;
-      newSeg.xmit = 0;
-      _sndBuf.add(newSeg);
+      final seg = _sndQueue.removeFirst();
+      seg.conv = convId;
+      seg.cmd = cmdPush;
+      seg.wnd = wnd;
+      seg.ts = now;
+      seg.sn = _sndNxt++;
+      seg.una = _rcvNxt;
+      seg.resendTs = now;
+      seg.rto = _rxRto;
+      seg.fastAck = 0;
+      seg.xmit = 0;
+      _sndBuf.add(seg);
+      final plan = _fecPlans[seg.msgId];
+      if (plan != null) plan.pending--;
     }
 
-    final resent = fastResend > 0 ? fastResend : 0x7FFFFFFF;
-    final rtomin = rxRto >> 3;
-    bool change = false;
-    bool lost = false;
+    _buildFecParity();
 
-    // 4. Trasmissione e ritrasmissione rapida/timeout
-    for (final s in _sndBuf) {
+    for (final seg in _sndBuf) {
+      // Prima si decide *se* il segmento va inviato, poi si consuma il
+      // credito del pacer: se il credito è finito non si tocca lo stato del
+      // segmento (altrimenti risulterebbe inviato e aspetterebbe un RTO).
       bool needSend = false;
-      if (s.xmit == 0) {
+      bool isFastResend = false;
+      bool isRtoResend = false;
+      if (seg.xmit == 0) {
         needSend = true;
-        s.xmit++;
-        s.rto = rxRto;
-        s.resendts = current + s.rto + rtomin;
-      } else if (_timeDiff(current, s.resendts) >= 0) {
+      } else if (_timeDiff(now, seg.resendTs) >= 0) {
         needSend = true;
-        s.xmit++;
-        xmit++;
-        s.rto += max(s.rto, rxRto);
-        s.resendts = current + s.rto;
-        lost = true;
-      } else if (s.fastack >= resent &&
-          (s.xmit <= fastLimit || fastLimit <= 0)) {
+        isRtoResend = true;
+      } else if (fastResend > 0 && seg.fastAck >= fastResend) {
         needSend = true;
-        s.xmit++;
-        s.fastack = 0;
-        s.resendts = current + s.rto;
-        change = true;
+        isFastResend = true;
+      }
+      if (!needSend) continue;
+
+      final needBytes = headerSize + seg.data.length;
+      if (_bytesPerMs > 0 && needBytes > _creditBytes) {
+        // Credito esaurito: il resto parte al prossimo tick (5 ms).
+        break;
+      }
+      _creditBytes -= needBytes;
+
+      if (seg.xmit == 0) {
+        seg.xmit = 1;
+        seg.rto = _rxRto;
+        // rtomin evita ritrasmissioni inutili quando l'ACK arriva al limite.
+        seg.resendTs = now + seg.rto + (_rxRto >> 3);
+      } else {
+        seg.xmit++;
+        _packetsRetransmitted++;
+        if (isFastResend) {
+          _fastResends++;
+          seg.fastAck = 0;
+          seg.resendTs = now + seg.rto;
+        } else if (isRtoResend) {
+          _rtoResends++;
+          seg.rto += (_rxRto >> 1).clamp(5, 100);
+          seg.resendTs = now + seg.rto;
+        }
       }
 
-      if (needSend) {
-        s.ts = current;
-        s.wnd = seg.wnd;
-        s.una = rcvNxt;
-        final need = overhead + s.data.length;
-        makeSpace(need);
-        s.encode(_buffer, offset);
-        offset += overhead;
-        if (s.data.isNotEmpty) {
-          _buffer.setRange(offset, offset + s.data.length, s.data);
-          offset += s.data.length;
-        }
-        if (s.xmit >= deadLink) {
-          isDead = true;
-        }
+      seg.ts = now;
+      seg.wnd = wnd;
+      seg.una = _rcvNxt;
+      if (out.length + needBytes > mtu) {
+        flushOut();
+      }
+      out.add(
+        _encodeHeader(
+          cmd: seg.cmd,
+          frg: seg.frg,
+          wnd: seg.wnd,
+          ts: seg.ts,
+          sn: seg.sn,
+          una: seg.una,
+          len: seg.data.length,
+        ),
+      );
+      if (seg.data.isNotEmpty) {
+        out.add(seg.data);
       }
     }
 
-    if (offset > 0) {
-      onOutput(Uint8List.fromList(_buffer.sublist(0, offset)));
-    }
+    flushOut();
 
-    if (change) {
-      final inflight = sndNxt - sndUna;
-      rxSsthresh = max(2, inflight ~/ 2);
-      cwnd = rxSsthresh + resent;
-      incr = cwnd * mss;
+    // I segmenti di parità escono dopo i dati del frame: sono ridondanza,
+    // non devono mai ritardare il frame stesso.
+    for (final pkt in _fecOut) {
+      _packetsSent++;
+      _bytesSent += pkt.length;
+      outputCallback(pkt);
     }
-    if (lost) {
-      rxSsthresh = max(2, cwndEffective ~/ 2);
-      cwnd = 1;
-      incr = mss;
+    _fecOut.clear();
+  }
+
+  /// Costruisce i segmenti di parità per i gruppi i cui segmenti sono già
+  /// entrati nella finestra di invio (hanno quindi un SN). I gruppi partono
+  /// appena pronti, così anche un keyframe 1080p da 200+ frammenti ha la
+  /// parità accanto ai primi segmenti invece che solo alla fine del frame.
+  void _buildFecParity() {
+    if (_fecPlans.isEmpty) return;
+    final done = <int>[];
+    for (final entry in _fecPlans.entries) {
+      final plan = entry.value;
+      final full = plan.fullSegments;
+      final moved = plan.totalSegments - plan.pending;
+      final readyFull = moved < full.length ? moved : full.length;
+      while (plan.nextFull + plan.groupSize <= readyFull) {
+        _emitFecGroup(full, plan.nextFull, plan.nextFull + plan.groupSize);
+        plan.nextFull += plan.groupSize;
+      }
+      if (plan.pending == 0) {
+        // Gruppo finale più corto (es. 20 frammenti con gruppo 8 -> 8+8+4).
+        if (full.length - plan.nextFull >= 2) {
+          _emitFecGroup(full, plan.nextFull, full.length);
+        }
+        done.add(entry.key);
+      }
     }
-    if (cwnd < 1) {
-      cwnd = 1;
-      incr = mss;
+    for (final id in done) {
+      _fecPlans.remove(id);
     }
   }
 
-  int _wndUnused() =>
-      _rcvQueue.length < rcvWnd ? (rcvWnd - _rcvQueue.length) : 0;
-
-  void _ackPush(int sn, int ts) {
-    _ackList.add(sn);
-    _ackList.add(ts);
+  void _emitFecGroup(List<_KcpSegment> full, int start, int end) {
+    final group = full.sublist(start, end);
+    final parity = KcpFec.parity(
+      group.map((s) => s.data).toList(growable: false),
+      mss,
+    );
+    _fecOut.add(
+      _encodeFecPacket(
+        baseSn: group.first.sn,
+        count: group.length,
+        firstFrg: group.first.frg,
+        parity: parity,
+      ),
+    );
   }
 
-  void _updateAck(int rtt) {
-    if (rxSrtt == 0) {
-      rxSrtt = rtt;
-      rxRttval = rtt ~/ 2;
-    } else {
-      int delta = (rtt - rxSrtt).abs();
-      rxRttval = (3 * rxRttval + delta) ~/ 4;
-      rxSrtt = (7 * rxSrtt + rtt) ~/ 8;
-      if (rxSrtt < 1) rxSrtt = 1;
+  Uint8List _encodeFecPacket({
+    required int baseSn,
+    required int count,
+    required int firstFrg,
+    required Uint8List parity,
+  }) {
+    final out = Uint8List(headerSize + parity.length);
+    out.setRange(
+      0,
+      headerSize,
+      _encodeHeader(
+        cmd: cmdFec,
+        frg: count,
+        wnd: _wndUnused(),
+        ts: _nowMs(),
+        sn: baseSn,
+        una: firstFrg,
+        len: parity.length,
+      ),
+    );
+    out.setRange(headerSize, out.length, parity);
+    return out;
+  }
+
+  void _sendControlPacket(int cmd, int now) {
+    final hdr = _encodeHeader(
+      cmd: cmd,
+      frg: 0,
+      wnd: _wndUnused(),
+      ts: now,
+      sn: 0,
+      una: _rcvNxt,
+      len: 0,
+    );
+    _packetsSent++;
+    _bytesSent += hdr.length;
+    outputCallback(hdr);
+  }
+
+  int _wndUnused() {
+    if (_rcvQueue.length < _rcvWnd) {
+      return _rcvWnd - _rcvQueue.length;
     }
-    final rto = rxSrtt + max(interval, 4 * rxRttval);
-    rxRto = rto.clamp(rxMinrto, rtoMax).toInt();
-  }
-
-  void _shrinkBuf() {
-    sndUna = _sndBuf.isNotEmpty ? _sndBuf.first.sn : sndNxt;
-  }
-
-  void _parseAck(int sn) {
-    if (_timeDiff(sn, sndUna) < 0 || _timeDiff(sn, sndNxt) >= 0) return;
-    _sndBuf.removeWhere((seg) => seg.sn == sn);
+    return 0;
   }
 
   void _parseUna(int una) {
-    _sndBuf.removeWhere((seg) => _timeDiff(seg.sn, una) < 0);
+    // Solo un una avanti rispetto a _sndUna e non oltre _sndNxt e' valido.
+    if (_timeDiff(una, _sndUna) <= 0 || _timeDiff(una, _sndNxt) > 0) return;
+    _dropSegments((seg) => _timeDiff(una, seg.sn) > 0);
   }
 
-  void _parseFastack(int sn, int ts) {
-    if (_timeDiff(sn, sndUna) < 0 || _timeDiff(sn, sndNxt) >= 0) return;
+  void _parseAck(int sn) {
+    if (_timeDiff(sn, _sndUna) < 0 || _timeDiff(sn, _sndNxt) >= 0) return;
+    _dropSegments((seg) => seg.sn == sn);
+  }
+
+  void _dropSegments(bool Function(_KcpSegment seg) test) {
+    if (_sndBuf.isEmpty) return;
+    _sndBuf.removeWhere((seg) {
+      final drop = test(seg);
+      if (drop) {
+        _queuedBytes -= seg.data.length;
+        if (_queuedBytes < 0) _queuedBytes = 0;
+      }
+      return drop;
+    });
+  }
+
+  void _parseFastAck(int sn) {
+    if (_timeDiff(sn, _sndUna) < 0 || _timeDiff(sn, _sndNxt) >= 0) return;
     for (final seg in _sndBuf) {
-      if (_timeDiff(seg.sn, sn) < 0) {
-        seg.fastack++;
+      if (_timeDiff(sn, seg.sn) > 0) {
+        seg.fastAck++;
       } else {
         break;
       }
+    }
+  }
+
+  void _shrinkBuf() {
+    if (_sndBuf.isNotEmpty) {
+      _sndUna = _sndBuf.first.sn;
+    } else {
+      _sndUna = _sndNxt;
     }
   }
 
   void _parseData(_KcpSegment newSeg) {
     final sn = newSeg.sn;
-    if (_timeDiff(sn, rcvNxt + rcvWnd) >= 0 || _timeDiff(sn, rcvNxt) < 0) {
+    if (_timeDiff(sn, _rcvNxt + _rcvWnd) >= 0 || _timeDiff(sn, _rcvNxt) < 0) {
       return;
     }
 
     int insertIdx = _rcvBuf.length;
-    bool repeat = false;
     for (int i = _rcvBuf.length - 1; i >= 0; i--) {
-      final seg = _rcvBuf[i];
-      if (seg.sn == sn) {
-        repeat = true;
-        break;
+      final cur = _rcvBuf[i];
+      if (cur.sn == sn) {
+        return;
       }
-      if (_timeDiff(sn, seg.sn) > 0) {
+      if (_timeDiff(sn, cur.sn) > 0) {
         insertIdx = i + 1;
         break;
       }
       insertIdx = i;
     }
+    _rcvBuf.insert(insertIdx, newSeg);
 
-    if (!repeat) {
-      _rcvBuf.insert(insertIdx, newSeg);
-      if (newSeg.data.length == mss) {
-        _recent.addLast(_RecentSeg(newSeg.sn, newSeg.data));
-        while (_recent.length > _recentMax) {
-          _recent.removeFirst();
-        }
+    if (newSeg.data.length == mss &&
+        !_recent.any((r) => r.sn == newSeg.sn)) {
+      _recent.addLast(_RecentSeg(newSeg.sn, newSeg.data));
+      while (_recent.length > _recentMax) {
+        _recent.removeFirst();
       }
     }
 
     while (_rcvBuf.isNotEmpty) {
-      final seg = _rcvBuf.first;
-      if (seg.sn == rcvNxt && _rcvQueue.length < rcvWnd) {
+      final head = _rcvBuf.first;
+      if (head.sn == _rcvNxt && _rcvQueue.length < _rcvWnd) {
         _rcvBuf.removeAt(0);
-        _rcvQueue.addLast(seg);
-        rcvNxt++;
+        _rcvQueue.add(head);
+        _rcvNxt++;
       } else {
         break;
       }
@@ -549,7 +753,6 @@ class KcpSession {
   void _storeFec(int base, int count, int firstFrg, Uint8List parity) {
     if (count < 2 || count > 32 || parity.isEmpty) return;
     _fecPending[base] = _FecEntry(count, firstFrg, parity);
-    // Limite di memoria: le parità vecchie non servono più.
     while (_fecPending.length > 32) {
       _fecPending.remove(_fecPending.keys.first);
     }
@@ -569,25 +772,23 @@ class KcpSession {
     return null;
   }
 
-  /// Ricostruisce un segmento perso se, per un gruppo FEC, manca esattamente
-  /// un segmento. Il segmento ricostruito entra nel normale riassemblaggio
-  /// KCP: il frame arriva subito, senza aspettare la ritrasmissione.
+  /// Ricostruisce un segmento perso se in un gruppo FEC ne manca esattamente
+  /// uno. Il segmento ricostruito entra nel normale riassemblaggio KCP.
   void _tryFecRecover() {
     if (_fecPending.isEmpty) return;
     for (final base in _fecPending.keys.toList(growable: false)) {
       final entry = _fecPending[base];
       if (entry == null) continue;
-      if (_timeDiff(base + entry.count, rcvNxt) <= 0) {
+      if (_timeDiff(base + entry.count, _rcvNxt) <= 0) {
         _fecPending.remove(base);
         continue;
       }
-
       int missing = -1;
       bool unrecoverable = false;
       final present = <Uint8List>[];
       for (int i = 0; i < entry.count; i++) {
         final sn = base + i;
-        if (_timeDiff(sn, rcvNxt) < 0) {
+        if (_timeDiff(sn, _rcvNxt) < 0) {
           final data = _recentData(sn);
           if (data == null) {
             unrecoverable = true;
@@ -614,24 +815,81 @@ class KcpSession {
       if (frg < 0 || frg > 255) continue;
       _parseData(
         _KcpSegment(
-          conv: conv,
+          conv: convId,
           cmd: cmdPush,
           frg: frg,
-          wnd: rmtWnd,
-          ts: 0,
           sn: missing,
-          una: 0,
           data: data,
         ),
       );
-      // Il frame può essere completo ora: si ritenta con le altre parità.
       _tryFecRecover();
       return;
     }
   }
 
-  static int _timeDiff(int later, int earlier) =>
-      (later - earlier).toSigned(32);
+  void _updateRto(int rtt) {
+    if (_rxSrtt == 0) {
+      _rxSrtt = rtt;
+      _rxRttval = rtt >> 1;
+    } else {
+      int delta = rtt - _rxSrtt;
+      if (delta < 0) delta = -delta;
+      _rxRttval = (3 * _rxRttval + delta) >> 2;
+      _rxSrtt = (7 * _rxSrtt + rtt) >> 3;
+      if (_rxSrtt < 1) _rxSrtt = 1;
+    }
+    final rto = _rxSrtt + (_rxRttval << 2);
+    _rxRto = rto.clamp(_rxMinRto, 500);
+    if (_rxSrttMin == 0 || rtt < _rxSrttMin) {
+      _rxSrttMin = rtt;
+    } else if (rtt > _rxSrttMin) {
+      // Risalita lenta: un cambio di percorso non deve bloccare la soglia.
+      _rxSrttMin++;
+    }
+    // L'RTT è appena cambiato: la finestra deve seguirlo, altrimenti su un
+    // link che rallenta (o su una VPN mesh appena attivata) resta piccola e
+    // diventa lei il limite di banda.
+    _recomputeWindow();
+  }
+
+  int _timeDiff(int later, int earlier) {
+    return (later - earlier).toSigned(32);
+  }
+
+  Uint8List _encodeHeader({
+    required int cmd,
+    required int frg,
+    required int wnd,
+    required int ts,
+    required int sn,
+    required int una,
+    required int len,
+  }) {
+    final bd = ByteData(headerSize);
+    bd.setUint32(0, convId, Endian.little);
+    bd.setUint8(4, cmd);
+    bd.setUint8(5, frg);
+    bd.setUint16(6, wnd, Endian.little);
+    bd.setUint32(8, ts, Endian.little);
+    bd.setUint32(12, sn, Endian.little);
+    bd.setUint32(16, una, Endian.little);
+    bd.setUint32(20, len, Endian.little);
+    return bd.buffer.asUint8List();
+  }
+
+  void dispose() {
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    _sndQueue.clear();
+    _sndBuf.clear();
+    _rcvBuf.clear();
+    _rcvQueue.clear();
+    _fecPlans.clear();
+    _fecOut.clear();
+    _fecPending.clear();
+    _recent.clear();
+    _queuedBytes = 0;
+  }
 }
 
 class _FecEntry {
@@ -649,6 +907,17 @@ class _RecentSeg {
   final Uint8List data;
 }
 
+class _FecPlan {
+  _FecPlan(this.fullSegments, this.totalSegments, this.groupSize)
+    : pending = totalSegments;
+
+  final List<_KcpSegment> fullSegments;
+  final int totalSegments;
+  final int groupSize;
+  int pending;
+  int nextFull = 0;
+}
+
 class _KcpSegment {
   int conv;
   int cmd;
@@ -657,32 +926,21 @@ class _KcpSegment {
   int ts;
   int sn;
   int una;
-  int resendts = 0;
+  int resendTs = 0;
   int rto = 0;
-  int fastack = 0;
+  int fastAck = 0;
   int xmit = 0;
+  int msgId = 0;
   Uint8List data;
 
   _KcpSegment({
-    this.conv = 0,
-    this.cmd = 0,
-    this.frg = 0,
+    required this.conv,
+    required this.cmd,
+    required this.frg,
     this.wnd = 0,
     this.ts = 0,
     this.sn = 0,
     this.una = 0,
-    Uint8List? data,
-  }) : data = data ?? Uint8List(0);
-
-  void encode(Uint8List dst, int offset) {
-    final bd = ByteData.sublistView(dst);
-    bd.setUint32(offset, conv, Endian.little);
-    bd.setUint8(offset + 4, cmd);
-    bd.setUint8(offset + 5, frg);
-    bd.setUint16(offset + 6, wnd, Endian.little);
-    bd.setUint32(offset + 8, ts, Endian.little);
-    bd.setUint32(offset + 12, sn, Endian.little);
-    bd.setUint32(offset + 16, una, Endian.little);
-    bd.setUint32(offset + 20, data.length, Endian.little);
-  }
+    required this.data,
+  });
 }

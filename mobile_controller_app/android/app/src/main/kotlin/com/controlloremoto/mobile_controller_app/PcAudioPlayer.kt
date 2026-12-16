@@ -106,6 +106,13 @@ class PcAudioPlayer {
             } catch (_: Exception) {
             }
             releaseTrack()
+            // Se il loop esce (errore o fermata), start() deve poter ripartire.
+            synchronized(lock) {
+                if (thread === Thread.currentThread()) {
+                    running = false
+                    thread = null
+                }
+            }
         }
     }
 

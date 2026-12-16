@@ -186,10 +186,15 @@ class KcpSession {
   void setSendBudget(int bitsPerSecond) {
     if (bitsPerSecond <= 0) {
       _bytesPerMs = 0;
+      _creditBytes = 0;
+      _lastCreditMs = 0;
       _sndWnd = sndWndMax;
       return;
     }
     _bytesPerMs = bitsPerSecond / 8000.0 * 1.5;
+    // Il credito accumulato col bitrate vecchio non deve diventare un burst.
+    final cap = _bytesPerMs * _pacerBurstMs + mss + headerSize;
+    if (_creditBytes > cap) _creditBytes = cap;
     _recomputeWindow();
   }
 
@@ -291,8 +296,12 @@ class KcpSession {
       if (offset + len > datagram.length) break;
 
       _rmtWnd = wnd;
-      _parseUna(una);
-      _shrinkBuf();
+      // In cmdFec il campo una contiene il primo frg del gruppo, non un ACK:
+      // non va mai passato a _parseUna o scarterebbe segmenti in volo.
+      if (cmd != cmdFec) {
+        _parseUna(una);
+        _shrinkBuf();
+      }
 
       if (cmd == cmdAck) {
         final rtt = _timeDiff(now, ts);
@@ -352,7 +361,18 @@ class KcpSession {
   }
 
   void _deliverReadyMessages() {
-    while (_rcvQueue.isNotEmpty) {
+    while (true) {
+      // Promuove i segmenti in ordine arrivati fuori sequenza: dopo aver
+      // svuotato la coda di consegna la finestra si libera, e senza questa
+      // promozione i segmenti gia' in _rcvBuf resterebbero fermi finche' non
+      // arriva un nuovo push (con il mittente che li considera gia' ACKati).
+      while (_rcvBuf.isNotEmpty &&
+          _rcvBuf.first.sn == _rcvNxt &&
+          _rcvQueue.length < _rcvWnd) {
+        _rcvQueue.add(_rcvBuf.removeAt(0));
+        _rcvNxt++;
+      }
+      if (_rcvQueue.isEmpty) return;
       final first = _rcvQueue.first;
       if (first.frg == 0) {
         _rcvQueue.removeFirst();
@@ -361,27 +381,31 @@ class KcpSession {
       }
 
       final needed = first.frg + 1;
-      if (_rcvQueue.length < needed) break;
+      if (_rcvQueue.length < needed) return;
 
-      int totalLen = 0;
-      int idx = 0;
+      // Controlla che i frammenti siano esattamente needed-1..0: un ultimo
+      // pezzo con frg diverso significa messaggio corrotto/incompleto.
       bool complete = true;
+      int totalLen = 0;
+      int i = 0;
       for (final seg in _rcvQueue) {
-        totalLen += seg.data.length;
-        if (seg.frg == 0) {
-          idx++;
+        if (i >= needed) break;
+        if (seg.frg != needed - 1 - i) {
+          complete = false;
           break;
         }
-        idx++;
+        totalLen += seg.data.length;
+        i++;
       }
-      if (idx < needed) {
-        complete = false;
+      if (!complete) {
+        // Scarta il primo frammento inutile per non restare bloccati.
+        _rcvQueue.removeFirst();
+        continue;
       }
-      if (!complete) break;
 
       final assembled = Uint8List(totalLen);
       int pos = 0;
-      for (int i = 0; i < idx; i++) {
+      for (int j = 0; j < needed; j++) {
         final seg = _rcvQueue.removeFirst();
         assembled.setRange(pos, pos + seg.data.length, seg.data);
         pos += seg.data.length;
@@ -400,11 +424,19 @@ class KcpSession {
       _creditBytes = _bytesPerMs * _pacerBurstMs;
       return;
     }
-    final dt = now - _lastCreditMs;
-    if (dt <= 0) return;
+    // now e _lastCreditMs sono a 32 bit: la differenza va letta senza segno
+    // per non congelare il pacing al wrap (49,7 giorni) o con l'orologio
+    // indietro (NTP).
+    final dt = (now - _lastCreditMs) & 0xFFFFFFFF;
+    if (dt == 0) return;
+    final cap = _bytesPerMs * _pacerBurstMs + mss + headerSize;
+    if (dt > 0x80000000) {
+      _lastCreditMs = now;
+      _creditBytes = cap;
+      return;
+    }
     _lastCreditMs = now;
     _creditBytes += dt * _bytesPerMs;
-    final cap = _bytesPerMs * _pacerBurstMs + mss;
     if (_creditBytes > cap) _creditBytes = cap;
   }
 
@@ -484,7 +516,7 @@ class KcpSession {
       if (!needSend) continue;
 
       final needBytes = headerSize + seg.data.length;
-      if (_bytesPerMs > 0 && out.length + needBytes > _creditBytes) {
+      if (_bytesPerMs > 0 && needBytes > _creditBytes) {
         // Credito esaurito: il resto parte al prossimo tick (5 ms).
         break;
       }
@@ -635,6 +667,8 @@ class KcpSession {
   }
 
   void _parseUna(int una) {
+    // Solo un una avanti rispetto a _sndUna e non oltre _sndNxt e' valido.
+    if (_timeDiff(una, _sndUna) <= 0 || _timeDiff(una, _sndNxt) > 0) return;
     _dropSegments((seg) => _timeDiff(una, seg.sn) > 0);
   }
 

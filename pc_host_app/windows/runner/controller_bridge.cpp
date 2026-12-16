@@ -275,7 +275,11 @@ bool HasHardwareVideoAdapter() {
             name.find(L"VirtualBox") != std::wstring::npos ||
             name.find(L"Basic Render") != std::wstring::npos ||
             name.find(L"Basic Display") != std::wstring::npos ||
-            name.find(L"Hyper-V") != std::wstring::npos;
+            name.find(L"Hyper-V") != std::wstring::npos ||
+            name.find(L"QXL") != std::wstring::npos ||
+            name.find(L"Virtio") != std::wstring::npos ||
+            name.find(L"Standard VGA") != std::wstring::npos ||
+            name.find(L"Microsoft Basic") != std::wstring::npos;
         ok = !virtual_gpu &&
              (desc.VendorId == 0x10DE || desc.VendorId == 0x8086 ||
               desc.VendorId == 0x1002);
@@ -386,8 +390,21 @@ void ControllerBridge::HandleMethodCall(
                            static_cast<uint64_t>(pts_us));
     }
     job.insert(job.end(), bytes->begin(), bytes->end());
+    constexpr size_t kMaxVideoQueueBytes = 8 * 1024 * 1024;
     {
       std::lock_guard<std::mutex> qlock(video_queue_mutex_);
+      if (video_queue_bytes_ + job.size() > kMaxVideoQueueBytes) {
+        if (!is_keyframe) {
+          // Encoder/decoder bloccato: non accumulare memoria. Dart chiede un
+          // keyframe e il flusso riparte pulito.
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        // Il keyframe ricomincia il flusso: si scarta l'arretrato vecchio.
+        video_queue_.clear();
+        video_queue_bytes_ = 0;
+      }
+      video_queue_bytes_ += job.size();
       video_queue_.push_back(std::move(job));
     }
     video_queue_cv_.notify_one();
@@ -405,8 +422,14 @@ void ControllerBridge::HandleMethodCall(
       result->Success(flutter::EncodableValue(false));
       return;
     }
+    constexpr size_t kMaxAudioQueueBytes = 64 * 1024;
     {
       std::lock_guard<std::mutex> qlock(audio_queue_mutex_);
+      if (audio_queue_bytes_ + bytes->size() > kMaxAudioQueueBytes) {
+        result->Success(flutter::EncodableValue(false));
+        return;
+      }
+      audio_queue_bytes_ += bytes->size();
       audio_queue_.emplace_back(bytes->begin(), bytes->end());
     }
     audio_queue_cv_.notify_one();
@@ -752,6 +775,7 @@ bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
   {
     std::lock_guard<std::mutex> lock(video_queue_mutex_);
     video_queue_.clear();
+    video_queue_bytes_ = 0;
   }
   video_accum_.clear();
   decoded_frames_ = 0;
@@ -787,6 +811,7 @@ void ControllerBridge::StopVideoDecoder(bool clear_frame) {
   {
     std::lock_guard<std::mutex> lock(video_queue_mutex_);
     video_queue_.clear();
+    video_queue_bytes_ = 0;
   }
   video_accum_.clear();
   if (clear_frame) {
@@ -808,6 +833,7 @@ void ControllerBridge::VideoWriterLoop() {
       });
       if (!video_running_.load()) break;
       job = std::move(video_queue_.front());
+      video_queue_bytes_ -= job.size();
       video_queue_.pop_front();
     }
     if (!video_stdin_) {
@@ -920,6 +946,7 @@ bool ControllerBridge::StartAudioDecoder() {
   {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     audio_queue_.clear();
+    audio_queue_bytes_ = 0;
   }
   {
     std::lock_guard<std::mutex> lock(pcm_mutex_);
@@ -967,6 +994,7 @@ void ControllerBridge::StopAudioDecoder() {
   {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     audio_queue_.clear();
+    audio_queue_bytes_ = 0;
   }
   {
     std::lock_guard<std::mutex> lock(pcm_mutex_);
@@ -984,13 +1012,20 @@ void ControllerBridge::AudioWriterLoop() {
       });
       if (!audio_running_.load()) break;
       job = std::move(audio_queue_.front());
+      audio_queue_bytes_ -= job.size();
       audio_queue_.pop_front();
     }
-    if (!audio_stdin_) break;
+    if (!audio_stdin_) {
+      audio_running_ = false;
+      break;
+    }
     DWORD written = 0;
     if (!WriteFile(audio_stdin_, job.data(), static_cast<DWORD>(job.size()),
                    &written, nullptr) ||
         written != job.size()) {
+      // Segnala il decoder morto: pushAudioFrame smette di accodare e Dart
+      // riavvia il decoder audio alla sessione successiva.
+      audio_running_ = false;
       break;
     }
   }

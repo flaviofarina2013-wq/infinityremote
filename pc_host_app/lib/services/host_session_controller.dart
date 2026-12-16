@@ -1289,8 +1289,10 @@ class HostSessionController extends ChangeNotifier {
       _nativeVideo.updateQueueDepth(kcp.sendBufLen);
     } else {
       // Rifiutato dal trasporto (coda piena): stesso trattamento del QoS.
+      // Anche l'IDR rifiutato rompe la catena: non inviare P-frame finché
+      // non passa un IDR.
       _droppedForCongestion++;
-      if (!pkt.isKeyframe) _dropUntilKeyframe = true;
+      _dropUntilKeyframe = true;
       _requestEncoderKeyframe();
     }
   }

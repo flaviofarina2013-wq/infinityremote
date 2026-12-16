@@ -39,7 +39,6 @@ class ControllerSessionService extends ChangeNotifier {
   StreamSubscription<RawSocketEvent>? _socketSub;
   Timer? _heartbeatTimer;
   Timer? _punchTimer;
-  Timer? _kcpUpdateTimer;
   Timer? _statsTimer;
   Timer? _connectTimeoutTimer;
   Completer<bool>? _registerAckCompleter;
@@ -125,6 +124,7 @@ class ControllerSessionService extends ChangeNotifier {
   DateTime? hostConnectedAt;
   DateTime? _lastFrameAt;
   int _clockOffsetUs = 0;
+  int _lastClockReplyMs = 0;
 
   final List<SavedPcHost> savedHosts = [];
   final List<String> logs = [];
@@ -668,8 +668,6 @@ class ControllerSessionService extends ChangeNotifier {
     _connectTimeoutTimer = null;
     _punchTimer?.cancel();
     _punchTimer = null;
-    _kcpUpdateTimer?.cancel();
-    _kcpUpdateTimer = null;
     _kcp = null;
     targetHostId = null;
     activeConvId = null;
@@ -774,7 +772,6 @@ class ControllerSessionService extends ChangeNotifier {
               notifyListeners();
             }
             _kcp?.input(relayData.kcpFrame);
-            _drainKcpMessages();
           }
           break;
 
@@ -819,7 +816,6 @@ class ControllerSessionService extends ChangeNotifier {
           }
         }
         _kcp?.input(data);
-        _drainKcpMessages();
       }
     }
   }
@@ -874,20 +870,16 @@ class ControllerSessionService extends ChangeNotifier {
     );
 
     _kcp = KcpSession(
-      conv: punch.convId,
-      onOutput: _sendKcpDatagram,
+      convId: punch.convId,
+      outputCallback: _sendKcpDatagram,
+      onMessageReceived: _handleAppMessage,
       // MTU 1200: è sotto la MTU di Tailscale/WireGuard (1280), quindi i
       // datagrammi del PC non arrivano frammentati o scartati dal tunnel.
       mtu: 1200,
-      interval: 10,
+      intervalMs: 10,
       fastResend: 2,
       noCwnd: true,
     );
-
-    _kcpUpdateTimer?.cancel();
-    _kcpUpdateTimer = Timer.periodic(const Duration(milliseconds: 10), (_) {
-      _kcp?.update(DateTime.now().millisecondsSinceEpoch & 0x7FFFFFFF);
-    });
 
     InternetAddress? peerLan;
     InternetAddress? peerWan;
@@ -1010,16 +1002,6 @@ class ControllerSessionService extends ChangeNotifier {
     }
   }
 
-  void _drainKcpMessages() {
-    final kcp = _kcp;
-    if (kcp == null) return;
-    while (true) {
-      final msg = kcp.recv();
-      if (msg == null) break;
-      _handleAppMessage(msg);
-    }
-  }
-
   void _handleAppMessage(Uint8List msg) {
     if (msg.isEmpty) return;
     switch (msg[0]) {
@@ -1086,6 +1068,13 @@ class ControllerSessionService extends ChangeNotifier {
           _clockOffsetUs = _clockOffsetUs == 0
               ? offsetUs
               : (_clockOffsetUs * 0.8 + offsetUs * 0.2).round();
+          // Risposta di clock sync all'host: fa da keep-alive KCP. Senza,
+          // l'host chiude la sessione dopo 8 s senza messaggi dal controller.
+          final replyMs = DateTime.now().millisecondsSinceEpoch;
+          if (replyMs - _lastClockReplyMs >= 400) {
+            _lastClockReplyMs = replyMs;
+            _kcp?.send(RvProtocol.encodeClockSync(replyMs));
+          }
         }
         break;
 
@@ -1443,8 +1432,6 @@ class ControllerSessionService extends ChangeNotifier {
     _connectTimeoutTimer = null;
     _punchTimer?.cancel();
     _punchTimer = null;
-    _kcpUpdateTimer?.cancel();
-    _kcpUpdateTimer = null;
 
     if (notifyRemote &&
         myDeviceId != null &&
