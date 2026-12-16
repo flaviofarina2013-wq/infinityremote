@@ -36,9 +36,17 @@ impl ServerConfig {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(21116);
-        let mut db_path = PathBuf::from(
-            env::var("RENDEZVOUS_DB").unwrap_or_else(|_| "rendezvous_registry.tsv".to_string()),
-        );
+        let default_db = if cfg!(windows) {
+            let base = env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_string());
+            PathBuf::from(base)
+                .join("InfinityRemote")
+                .join("rendezvous_registry.tsv")
+        } else {
+            PathBuf::from("rendezvous_registry.tsv")
+        };
+        let mut db_path = env::var("RENDEZVOUS_DB")
+            .map(PathBuf::from)
+            .unwrap_or(default_db);
         let mut stats_interval_secs: u64 = 15;
         let mut auto_port_forward = env::var("RENDEZVOUS_NO_UPNP").is_err();
         let mut external_port: Option<u16> = None;
@@ -104,7 +112,7 @@ impl ServerConfig {
                     println!("Uso: rendezvous_server.exe [OPZIONI]");
                     println!("  --bind, -b <IP>       Indirizzo di ascolto (default: 0.0.0.0)");
                     println!("  --port, -p <PORTA>    Porta UDP (default: 21116)");
-                    println!("  --db <FILE>           Database ID persistenti (default: rendezvous_registry.tsv)");
+                    println!("  --db <FILE>           Database ID persistenti (default: %ProgramData%\\InfinityRemote\\rendezvous_registry.tsv)");
                     println!("  --stats <SECONDI>     Intervallo log statistiche (default: 15)");
                     println!("  --no-upnp             Non aprire la porta sul router (default: la apre)");
                     println!("  --external-port <P>   Porta pubblica sul router (default: uguale a --port)");
@@ -393,7 +401,14 @@ fn handle_datagram(
                     format_device_id(source_id),
                     format_device_id(target_id)
                 );
-                if socket.send_to(buf, target_sock).is_ok() {
+                encode_packet(
+                    &Packet::DisconnectNotify {
+                        source_id,
+                        target_id,
+                    },
+                    tx_buf,
+                );
+                if socket.send_to(tx_buf, target_sock).is_ok() {
                     stats.tx_packets += 1;
                 }
             }

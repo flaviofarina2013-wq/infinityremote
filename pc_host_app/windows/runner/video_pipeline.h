@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -149,8 +150,18 @@ class VideoPipeline {
   std::atomic<bool> running_{false};
   std::atomic<bool> encoder_alive_{false};
 
+  // Handle della pipe stdin condiviso con il thread di cattura: la chiusura
+  // avviene solo quando nessuna WriteFile lo sta più usando. Così un encoder
+  // bloccato non può più far restare la cattura dentro WriteFile mentre il
+  // thread principale aspetta il lock (deadlock che congelava la finestra).
+  struct StdinPipe {
+    HANDLE h = nullptr;
+    ~StdinPipe() {
+      if (h) CloseHandle(h);
+    }
+  };
   PROCESS_INFORMATION proc_{};
-  HANDLE stdin_w_ = nullptr;
+  std::shared_ptr<StdinPipe> stdin_pipe_;
   HANDLE stdout_r_ = nullptr;
   std::string ffmpeg_path_;
   int codec_ = 1;
@@ -249,11 +260,16 @@ class VideoPipeline {
   // cambia risoluzione la pipe va riavviata con le nuove dimensioni.
   std::atomic<int> encoder_pipe_w_{0};
   std::atomic<int> encoder_pipe_h_{0};
-  // Protegge stdin_w_: la chiusura non deve avvenire mentre la cattura scrive.
+  // Protegge solo lo scambio del puntatore a stdin_pipe_ (nessuna attesa
+  // bloccante sotto lock).
   std::mutex stdin_mutex_;
   // Vero appena l'encoder produce il primo byte: se resta falso per alcuni
   // secondi l'encoder è bloccato e si passa al candidato successivo.
   std::atomic<bool> encoder_output_seen_{false};
+  // Ultimo frame scritto all'encoder e ultimo byte letto dalla sua uscita:
+  // se la cattura scrive ma l'encoder non emette più nulla, si riavvia.
+  std::atomic<int64_t> last_input_ms_{0};
+  std::atomic<int64_t> last_output_ms_{0};
   // Il thread lettore è l'unico proprietario del ciclo di vita del processo
   // ffmpeg: il cambio di bitrate gli passa solo una richiesta. Chiudere i pipe
   // da un altro thread mentre il lettore è bloccato in ReadFile lo farebbe

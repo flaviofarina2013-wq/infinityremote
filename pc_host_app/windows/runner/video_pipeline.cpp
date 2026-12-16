@@ -909,15 +909,20 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   }
 
   proc_ = pi;
+  auto pipe = std::make_shared<StdinPipe>();
+  pipe->h = in_w;
   {
     std::lock_guard<std::mutex> slock(stdin_mutex_);
-    stdin_w_ = in_w;
+    stdin_pipe_ = pipe;
   }
   stdout_r_ = out_r;
   encoder_pipe_w_ = pipe_w_;
   encoder_pipe_h_ = pipe_h_;
   encoder_output_seen_ = false;
-  encoder_start_ms_ = static_cast<int64_t>(GetTickCount64());
+  const int64_t now_ms = static_cast<int64_t>(GetTickCount64());
+  encoder_start_ms_ = now_ms;
+  last_input_ms_ = now_ms;
+  last_output_ms_ = now_ms;
   encoder_alive_ = true;
   fprintf(stderr, "[PIPE] encoder %s avviato (%dx%d, %d kbps, %d fps)\n",
           EncoderName(enc), pipe_w_, pipe_h_, br, fps_.load());
@@ -940,12 +945,17 @@ void VideoPipeline::StopEncoder() {
     CloseHandle(proc_.hThread);
     proc_.hThread = nullptr;
   }
+  // Se la cattura è rimasta dentro WriteFile (encoder bloccato che non ha
+  // ancora chiuso la pipe) la si sblocca: altrimenti join/stop resterebbero
+  // appesi per sempre e la finestra dell'host si congelerebbe.
+  if (capture_thread_.joinable()) {
+    CancelSynchronousIo(capture_thread_.native_handle());
+  }
   {
+    // Il reset chiude l'handle solo se nessuna WriteFile lo sta usando; se
+    // la cattura lo tiene ancora, lo chiuderà lei uscendo dal ciclo.
     std::lock_guard<std::mutex> slock(stdin_mutex_);
-    if (stdin_w_) {
-      CloseHandle(stdin_w_);
-      stdin_w_ = nullptr;
-    }
+    stdin_pipe_.reset();
   }
   // Il read end della pipe stdout va chiuso a ogni riavvio dell'encoder:
   // prima restava aperto e StartEncoder lo sovrascriveva (handle perso).
@@ -1442,11 +1452,14 @@ void VideoPipeline::CaptureLoop() {
     capture_ts_us_ = now;
     bool failed = false;
     {
-      // Il lock protegge stdin_w_ dalla chiusura di StopEncoder, che termina
-      // prima ffmpeg (la WriteFile bloccata si sblocca) e solo dopo chiude
-      // l'handle.
-      std::lock_guard<std::mutex> slock(stdin_mutex_);
-      HANDLE stdin_h = stdin_w_;
+      // Copia locale dell'handle: il lock serve solo a prenderlo, non resta
+      // occupato durante WriteFile (che può bloccarsi se l'encoder è fermo).
+      std::shared_ptr<StdinPipe> pipe;
+      {
+        std::lock_guard<std::mutex> slock(stdin_mutex_);
+        pipe = stdin_pipe_;
+      }
+      HANDLE stdin_h = pipe ? pipe->h : nullptr;
       const uint8_t* data = frame_.data();
       size_t remaining = frame_.size();
       if (!stdin_h) failed = true;
@@ -1483,6 +1496,7 @@ void VideoPipeline::CaptureLoop() {
       Sleep(20);
       continue;
     }
+    last_input_ms_ = static_cast<int64_t>(GetTickCount64());
     const auto t_write1 = std::chrono::steady_clock::now();
     last_send = now;
 
@@ -1575,6 +1589,26 @@ void VideoPipeline::ReaderLoop() {
         continue;
       }
     }
+    // Encoder che ha già prodotto frame ma si è bloccato (NVENC/AMF/QSV che
+    // smette di emettere mentre ffmpeg resta vivo): la cattura continua a
+    // scrivergli frame ma da 4 s non esce nulla. Si passa al candidato
+    // successivo (o si riavvia il software).
+    if (encoder_alive_.load() && encoder_output_seen_.load()) {
+      const int64_t now_ms = static_cast<int64_t>(GetTickCount64());
+      const int64_t last_in = last_input_ms_.load();
+      const int64_t last_out = last_output_ms_.load();
+      if (last_in > last_out && now_ms - last_in > 1500 &&
+          now_ms - last_out > 4000) {
+        fprintf(stderr,
+                "[PIPE] encoder bloccato (nessun output da %lld ms): riavvio\n",
+                static_cast<long long>(now_ms - last_out));
+        encoder_alive_ = false;
+        TryAdvanceEncoder();
+        restart_requested_ = true;
+        Sleep(5);
+        continue;
+      }
+    }
     // PeekNamedPipe invece di una ReadFile bloccante: così possiamo accorgerci
     // di una richiesta di riavvio anche quando l'encoder non ha ancora
     // prodotto output (schermo fermo).
@@ -1598,6 +1632,7 @@ void VideoPipeline::ReaderLoop() {
       Sleep(1);
       continue;
     }
+    last_output_ms_ = static_cast<int64_t>(GetTickCount64());
 
     DWORD read = 0;
     const DWORD want = available < chunk.size() ? available
@@ -1608,6 +1643,7 @@ void VideoPipeline::ReaderLoop() {
       continue;
     }
     encoder_output_seen_ = true;
+    last_output_ms_ = static_cast<int64_t>(GetTickCount64());
 
     if (annexb_mode_) {
       ParseAnnexB(buffer, emitted, chunk, read);

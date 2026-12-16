@@ -330,6 +330,14 @@ void AudioPipeline::Stop() {
   // Terminare ffmpeg chiude il lato lettura della pipe: la WriteFile del
   // thread di cattura esce con errore invece di restare bloccata.
   if (proc_.hProcess) TerminateProcess(proc_.hProcess, 0);
+  // Sblocca subito le I/O in corso (pipe di un ffmpeg che non muore):
+  // altrimenti la chiusura della sessione resterebbe appesa sul thread UI.
+  if (capture_thread_.joinable()) {
+    CancelSynchronousIo(capture_thread_.native_handle());
+  }
+  if (reader_thread_.joinable()) {
+    CancelSynchronousIo(reader_thread_.native_handle());
+  }
   if (capture_thread_.joinable()) capture_thread_.join();
   if (stdin_w_) {
     CloseHandle(stdin_w_);

@@ -44,6 +44,11 @@ class HostSessionController extends ChangeNotifier {
   Timer? _meshIpTimer;
   int? _lastAckUna;
   DateTime _lastAckAt = DateTime.now();
+  /// Ultimo pacchetto KCP ricevuto dal controller: se non arriva nulla per
+  /// 8 s il controller è sparito (chiuso o rete caduta) e la sessione va
+  /// chiusa, anche se un DisconnectNotify è andato perso.
+  DateTime _lastPeerKcpAt = DateTime.now();
+  int _zeroFpsSeconds = 0;
 
   late Uint8List _deviceToken16;
   String serverHost = '127.0.0.1';
@@ -453,9 +458,11 @@ class HostSessionController extends ChangeNotifier {
     });
 
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      liveFps = _framesEncodedInWindow.toDouble();
-      liveBitrateMbps = (_bytesSentInWindow * 8.0) / 1000000.0;
-      liveRttMs = _kcp?.rttMs ?? 0;
+      final kcpNow = _kcp;
+      liveFps = kcpNow != null ? _framesEncodedInWindow.toDouble() : 0.0;
+      liveBitrateMbps =
+          kcpNow != null ? (_bytesSentInWindow * 8.0) / 1000000.0 : 0.0;
+      liveRttMs = kcpNow?.rttMs ?? 0;
       captureMsAvg = _perfFrames > 0 ? _perfCaptureMs / _perfFrames : 0.0;
       droppedFps = _droppedForCongestion;
       _droppedForCongestion = 0;
@@ -463,11 +470,23 @@ class HostSessionController extends ChangeNotifier {
       _perfCaptureMs = 0;
       _framesEncodedInWindow = 0;
       _bytesSentInWindow = 0;
-      _nativeVideo.updateQueueDepth(_kcp?.pendingSendSegments ?? 0);
-      _nativeVideo.updateRtt(_kcp?.rttMs ?? 0);
+      _nativeVideo.updateQueueDepth(kcpNow?.pendingSendSegments ?? 0);
+      _nativeVideo.updateRtt(kcpNow?.rttMs ?? 0);
       _updateAdaptiveFec();
       _checkPeerAlive();
       _sendClockSync();
+      // Watchdog: se la pipeline nativa è attiva ma non esce nessun frame
+      // per 5 secondi (encoder bloccato), si riavvia da sola.
+      if (_usingNativeVideo && kcpNow != null) {
+        _zeroFpsSeconds = liveFps < 0.5 ? _zeroFpsSeconds + 1 : 0;
+        if (_zeroFpsSeconds >= 5) {
+          _zeroFpsSeconds = 0;
+          addLog('Video fermo da 5s: riavvio della pipeline video.');
+          unawaited(_restartVideoPipeline());
+        }
+      } else {
+        _zeroFpsSeconds = 0;
+      }
       if (_usingNativeVideo && _kcp != null) {
         final q = _sendQueue;
         addLog(
@@ -503,6 +522,16 @@ class HostSessionController extends ChangeNotifier {
     final kcp = _kcp;
     if (kcp == null) {
       _lastAckUna = null;
+      return;
+    }
+    // Liveness vera: il controller risponde al clock sync ogni secondo. Se
+    // non arriva più nulla l'host chiude la sessione invece di restare
+    // "collegato" a encodificare nel vuoto (e mostrare fps finti).
+    final silent = DateTime.now().difference(_lastPeerKcpAt).inSeconds;
+    if (silent >= 8) {
+      addLog('Controller non risponde da ${silent}s: chiudo la sessione.');
+      _lastAckUna = null;
+      _closePeerSession(notifyRemote: false);
       return;
     }
     final una = kcp.sendUna;
@@ -698,6 +727,7 @@ class HostSessionController extends ChangeNotifier {
 
         case RelayKcpDataPacket relayData:
           if (relayData.sourceId == remotePeerId) {
+            _lastPeerKcpAt = DateTime.now();
             _useRelay = true;
             if (connectionState == HostConnectionState.punching) {
               connectionState = HostConnectionState.connectedRelay;
@@ -733,6 +763,7 @@ class HostSessionController extends ChangeNotifier {
       final bd = ByteData.sublistView(data);
       final conv = bd.getUint32(0, Endian.little);
       if (conv == activeConvId) {
+        _lastPeerKcpAt = DateTime.now();
         // Se il relay è attivo non si torna al diretto: il cambio continuo
         // tra i due canali faceva perdere pacchetti e riavviava lo stream.
         if (!_useRelay) {
@@ -848,6 +879,8 @@ class HostSessionController extends ChangeNotifier {
     _applyFec();
     _lastAckUna = null;
     _lastAckAt = DateTime.now();
+    _lastPeerKcpAt = DateTime.now();
+    _zeroFpsSeconds = 0;
 
     int attempts = 0;
     _punchTimer?.cancel();
@@ -1070,6 +1103,7 @@ class HostSessionController extends ChangeNotifier {
   }
 
   Future<void> _restartVideoPipeline() async {
+    _zeroFpsSeconds = 0;
     final gen = ++_streamGen;
     _stopCaptureLoop();
     if (_usingNativeVideo) {
@@ -1277,6 +1311,7 @@ class HostSessionController extends ChangeNotifier {
 
   void _onKcpAppMessage(Uint8List msg) {
     if (msg.isEmpty) return;
+    _lastPeerKcpAt = DateTime.now();
     final msgType = msg[0];
     final bd = ByteData.sublistView(msg);
 
@@ -1441,6 +1476,8 @@ class HostSessionController extends ChangeNotifier {
     _kcp = null;
     _lastAckUna = null;
     _lastAckAt = DateTime.now();
+    _lastPeerKcpAt = DateTime.now();
+    _zeroFpsSeconds = 0;
     remotePeerId = null;
     activeConvId = null;
     _peerDirectIp = null;
@@ -1452,6 +1489,8 @@ class HostSessionController extends ChangeNotifier {
 
     if (_udpSocket != null && myDeviceId != null) {
       connectionState = HostConnectionState.readyOnline;
+    } else {
+      connectionState = HostConnectionState.offline;
     }
     notifyListeners();
   }

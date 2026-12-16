@@ -49,6 +49,13 @@ pub struct PeerRegistry {
 
 impl PeerRegistry {
     pub fn new(db_path: Option<PathBuf>) -> Self {
+        if let Some(path) = db_path.as_ref() {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+        }
         let mut reg = Self {
             token_to_id: HashMap::new(),
             id_to_token: HashMap::new(),
@@ -73,12 +80,28 @@ impl PeerRegistry {
         hasher.finish()
     }
 
-    fn allocate_unique_id(&mut self) -> u32 {
+    /// ID stabile derivato dal token del dispositivo (come l'ID di RustDesk
+    /// deriva dalla chiave della macchina): lo stesso dispositivo ha sempre lo
+    /// stesso ID, anche se il database del server viene perso o ricreato.
+    /// Un'eventuale collisione (rarissima, 1 su 900 milioni) viene risolta
+    /// scorrendo all'ID libero successivo.
+    fn allocate_id_for_token(&mut self, token: [u8; 16]) -> u32 {
+        if let Some(&existing) = self.token_to_id.get(&token) {
+            return existing;
+        }
+        let mut candidate = derive_device_id(&token);
         loop {
-            let r = self.next_random_u64();
-            let candidate = MIN_DEVICE_ID + ((r % (ID_SPAN as u64)) as u32);
-            if !self.id_to_token.contains_key(&candidate) {
-                return candidate;
+            match self.id_to_token.get(&candidate) {
+                Some(&other) if other == token => return candidate,
+                None => {
+                    self.token_to_id.insert(token, candidate);
+                    self.id_to_token.insert(candidate, token);
+                    return candidate;
+                }
+                _ => {
+                    candidate = MIN_DEVICE_ID
+                        + ((candidate - MIN_DEVICE_ID + 1) % ID_SPAN);
+                }
             }
         }
     }
@@ -109,17 +132,8 @@ impl PeerRegistry {
             return Err(1);
         }
 
-        let mut newly_allocated = false;
-        let device_id = if let Some(&existing_id) = self.token_to_id.get(&token) {
-            existing_id
-        } else {
-            let new_id = self.allocate_unique_id();
-            self.token_to_id.insert(token, new_id);
-            self.id_to_token.insert(new_id, token);
-            newly_allocated = true;
-            new_id
-        };
-
+        let newly_allocated = !self.token_to_id.contains_key(&token);
+        let device_id = self.allocate_id_for_token(token);
         if newly_allocated {
             self.save_to_disk();
         }
@@ -310,21 +324,33 @@ impl PeerRegistry {
         let Ok(content) = fs::read_to_string(path) else {
             return;
         };
+        // Gli ID vengono ricalcolati dal token (non letti dal file): così il
+        // file resta solo l'elenco dei dispositivi e lo stesso token ha lo
+        // stesso ID su qualsiasi database/server.
+        let mut tokens: Vec<[u8; 16]> = Vec::new();
         for line in content.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let mut parts = line.split('\t');
-            let (Some(hex_tok), Some(id_str)) = (parts.next(), parts.next()) else {
+            let Some(hex_tok) = parts.next() else {
                 continue;
             };
-            if let (Some(token), Ok(id)) = (decode_hex16(hex_tok), id_str.parse::<u32>()) {
-                if (MIN_DEVICE_ID..=MAX_DEVICE_ID).contains(&id) {
-                    self.token_to_id.insert(token, id);
-                    self.id_to_token.insert(id, token);
+            if let Some(token) = decode_hex16(hex_tok) {
+                if !tokens.contains(&token) {
+                    tokens.push(token);
                 }
             }
+        }
+        tokens.sort();
+        let loaded = !tokens.is_empty();
+        for token in tokens {
+            self.allocate_id_for_token(token);
+        }
+        if loaded {
+            // Riscrive il file con gli ID deterministici (una volta sola).
+            self.save_to_disk();
         }
     }
 
@@ -344,6 +370,22 @@ impl PeerRegistry {
         drop(file);
         let _ = fs::rename(&tmp_path, path);
     }
+}
+
+/// Hash FNV-1a + finalizzazione splitmix64: deterministico, stabile tra
+/// versioni e piattaforme, distribuito in modo uniforme sui 9 decimali.
+fn derive_device_id(token: &[u8; 16]) -> u32 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in token {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d049bb133111eb);
+    h ^= h >> 31;
+    MIN_DEVICE_ID + (h % (ID_SPAN as u64)) as u32
 }
 
 fn to_socket_v4(addr: SocketAddr) -> SocketAddrV4 {

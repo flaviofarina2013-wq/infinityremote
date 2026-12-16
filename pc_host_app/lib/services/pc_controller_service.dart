@@ -170,6 +170,7 @@ class PcControllerService extends ChangeNotifier {
   DateTime? hostConnectedAt;
   DateTime? _lastFrameAt;
   int _clockOffsetUs = 0;
+  int _lastClockReplyMs = 0;
   String lastRemoteClipboard = '';
   String _lastClipboardText = '';
 
@@ -986,6 +987,7 @@ class PcControllerService extends ChangeNotifier {
     _slowDecodeSeconds = 0;
     _lastDecoderBusyAt = DateTime.fromMillisecondsSinceEpoch(0);
     _lastPliSentAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _lastClockReplyMs = 0;
 
     final codec = _effectiveCodec();
     final action = switch (codec) {
@@ -1208,6 +1210,13 @@ class PcControllerService extends ChangeNotifier {
           _clockOffsetUs = _clockOffsetUs == 0
               ? offsetUs
               : (_clockOffsetUs * 0.8 + offsetUs * 0.2).round();
+          // Risposta di clock sync all'host: fa anche da keep-alive KCP, così
+          // l'host sa che il controller è vivo (e chiude in 8 s se sparisce).
+          final replyMs = DateTime.now().millisecondsSinceEpoch;
+          if (replyMs - _lastClockReplyMs >= 400) {
+            _lastClockReplyMs = replyMs;
+            _kcp?.send(RvProtocol.encodeClockSync(replyMs));
+          }
         }
         break;
 
