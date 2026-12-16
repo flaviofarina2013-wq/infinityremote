@@ -308,6 +308,24 @@ class HostSessionController extends ChangeNotifier {
     return InternetAddress.loopbackIPv4;
   }
 
+  /// Vero se [addr] è un indirizzo di questo PC (loopback o di una qualsiasi
+  /// scheda di rete, comprese le schede virtuali come VMware).
+  Future<bool> _isLocalAddress(InternetAddress addr) async {
+    if (addr.isLoopback) return true;
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: true,
+      );
+      for (final iface in interfaces) {
+        for (final a in iface.addresses) {
+          if (a.address == addr.address) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> startHost({
     required String host,
     required int port,
@@ -350,13 +368,17 @@ class HostSessionController extends ChangeNotifier {
     }
 
     final resolved = _resolvedServerIp;
-    if (resolved != null &&
-        resolved.isLoopback &&
-        lanAddr.address != '127.0.0.1') {
-      _resolvedServerIp = lanAddr;
-      addLog(
-        'Server Rendez-Vous locale raggiunto via LAN: ${lanAddr.address}:$serverPort',
-      );
+    if (resolved != null && await _isLocalAddress(resolved)) {
+      // Il server è su questo PC: se l'utente ha scritto 127.0.0.1 o
+      // l'indirizzo di una scheda virtuale (es. VMware 192.168.31.1) si usa
+      // l'IP LAN vero, così gli altri PC della rete ci arrivano.
+      if (lanAddr.address != '127.0.0.1' &&
+          lanAddr.address != resolved.address) {
+        _resolvedServerIp = lanAddr;
+        addLog(
+          'Server Rendez-Vous locale raggiunto via LAN: ${lanAddr.address}:$serverPort',
+        );
+      }
     }
 
     _udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
@@ -857,7 +879,7 @@ class HostSessionController extends ChangeNotifier {
         _sendQueue!.send(bytes, punch.peerPublicIp, punch.peerPublicPort);
       }
 
-      if (attempts >= 22) {
+      if (attempts >= 10) {
         timer.cancel();
         _startRelayRetry(punch.convId);
       }
@@ -1340,8 +1362,8 @@ class HostSessionController extends ChangeNotifier {
               _applyFec();
               addLog(
                 _peerSupportsFec
-                    ? 'Il telefono supporta il recupero FEC (gruppo $value)'
-                    : 'Il telefono non supporta il recupero FEC',
+                    ? 'Il dispositivo remoto supporta il recupero FEC (gruppo $value)'
+                    : 'Il dispositivo remoto non supporta il recupero FEC',
               );
             }
             break;
@@ -1360,7 +1382,7 @@ class HostSessionController extends ChangeNotifier {
             _lastClipboardText = text;
             _bridge.setClipboard(text);
             addLog(
-              'Appunti sincronizzati dal telefono (${text.length} caratteri)',
+              'Appunti sincronizzati dal dispositivo remoto (${text.length} caratteri)',
             );
           }
         }

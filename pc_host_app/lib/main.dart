@@ -163,7 +163,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
         );
       case HostConnectionState.readyOnline:
         return (
-          'PRONTO · ASPETTO IL TELEFONO',
+          'PRONTO · ASPETTO UN DISPOSITIVO',
           HostColors.ok,
           Icons.check_circle_rounded,
         );
@@ -489,7 +489,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           CopyRow(
             label: 'IP in casa',
             value: _ctrl.myLanIp,
-            hint: 'Mettilo come ID host dal telefono in Wi-Fi',
+            hint: 'Mettilo come ID host dal dispositivo in Wi-Fi',
             onCopy: () => _copy(_ctrl.myLanIp, 'IP LAN'),
           ),
           if (_ctrl.myRemoteIp.isNotEmpty) ...[
@@ -564,7 +564,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                 onPressed: _ctrl.disconnectActiveClient,
                 icon: const Icon(Icons.call_end_rounded, size: 18),
                 label: Text(
-                  'Disconnetti telefono '
+                  'Disconnetti dispositivo '
                   '(${RvProtocol.formatDeviceId(_ctrl.remotePeerId!)})',
                 ),
               ),
@@ -686,7 +686,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           ),
           const SizedBox(height: 4),
           _switchRow(
-            'Consenti mouse e tastiera dal telefono',
+            'Consenti mouse e tastiera dal dispositivo remoto',
             _ctrl.allowRemoteInput,
             (v) => _ctrl.updateStreamSettings(remoteInput: v),
           ),

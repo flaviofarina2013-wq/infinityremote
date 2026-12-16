@@ -432,9 +432,12 @@ class PcControllerService extends ChangeNotifier {
     } catch (_) {}
     _localIpv4 = locals.toList();
     _resolvedServerIp = resolved;
-    if (resolved.isLoopback && lanAddr.address != '127.0.0.1') {
-      // Stesso comportamento del PC Host: il server sulla stessa macchina
-      // vede l'endpoint LAN reale, non 127.0.0.1.
+    // Se il server è su questo PC (127.0.0.1 oppure l'indirizzo di una scheda
+    // virtuale come VMware 192.168.31.1) si usa l'IP LAN vero: così il server
+    // vede l'endpoint LAN reale e gli altri PC possono raggiungerci.
+    if (locals.contains(resolved.address) &&
+        lanAddr.address != '127.0.0.1' &&
+        lanAddr.address != resolved.address) {
       _resolvedServerIp = lanAddr;
     }
 
@@ -910,8 +913,8 @@ class PcControllerService extends ChangeNotifier {
     final isRemoteNetwork = !_looksLikeLocalSubnet(punch.peerLanIp.address);
     final relayAfterAttempts =
         (peerPublicIsPrivate && isRemoteNetwork && !isMeshVpnAddress(punch.peerPublicIp.address))
-        ? 8
-        : 22;
+        ? 6
+        : 10;
     if (peerPublicIsPrivate &&
         isRemoteNetwork &&
         !isMeshVpnAddress(punch.peerPublicIp.address)) {

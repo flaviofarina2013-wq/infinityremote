@@ -117,6 +117,10 @@ class ControllerBridge {
   std::atomic<int> frame_w_{0};
   std::atomic<int> frame_h_{0};
   std::atomic<uint64_t> decoded_frames_{0};
+  // Decoder FFmpeg con accelerazione D3D11VA (NVIDIA/Intel/AMD) quando c'è
+  // una GPU vera; dopo un fallimento si resta sul decoder software.
+  bool video_hw_accel_ = false;
+  bool video_hw_disabled_ = false;
 
   // Audio
   std::mutex audio_mutex_;

@@ -2,8 +2,40 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdio>
+#include <cstdlib>
+#include <io.h>
+#include <share.h>
+#include <string>
+
 #include "flutter_window.h"
 #include "utils.h"
+
+namespace {
+
+// In release non c'è una console: i log nativi di encoder/decoder ("[PIPE]",
+// "[CTRL]") vengono scritti in %LOCALAPPDATA%\RemoteControlHost\native.log
+// accanto ai log dell'app, così si può capire quale encoder è attivo.
+void RedirectStderrToLog() {
+  wchar_t* app_data = nullptr;
+  size_t len = 0;
+  if (_wdupenv_s(&app_data, &len, L"LOCALAPPDATA") != 0 || !app_data) return;
+  std::wstring dir = app_data;
+  free(app_data);
+  dir += L"\\RemoteControlHost";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring path = dir + L"\\native.log";
+  // _SH_DENYNO: il file resta leggibile (es. con Blocco note) mentre l'app è
+  // aperta, così si può inviare il log senza chiuderla.
+  FILE* f = _wfsopen(path.c_str(), L"a", _SH_DENYNO);
+  if (f) {
+    _dup2(_fileno(f), _fileno(stderr));
+    fclose(f);
+    setvbuf(stderr, nullptr, _IONBF, 0);
+  }
+}
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -12,6 +44,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
+  RedirectStderrToLog();
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.

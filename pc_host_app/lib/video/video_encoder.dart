@@ -77,6 +77,14 @@ class RealtimeVideoEncoder {
   }
 
   Future<String?> _findFfmpeg() async {
+    // Prima l'FFmpeg incluso nell'app (ha NVENC, QSV, AMF e i codec software):
+    // un ffmpeg qualsiasi trovato nel PATH potrebbe non avere gli encoder
+    // hardware e far ricadere tutto sulla CPU.
+    try {
+      final bundled = File('${File(Platform.resolvedExecutable).parent.path}\\ffmpeg.exe');
+      if (await bundled.exists()) return bundled.path;
+    } catch (_) {}
+
     try {
       final res = await Process.run('where', ['ffmpeg']);
       if (res.exitCode == 0) {
@@ -86,11 +94,6 @@ class RealtimeVideoEncoder {
             .where((e) => e.isNotEmpty);
         if (lines.isNotEmpty) return lines.first;
       }
-    } catch (_) {}
-
-    try {
-      final bundled = File('${File(Platform.resolvedExecutable).parent.path}\\ffmpeg.exe');
-      if (await bundled.exists()) return bundled.path;
     } catch (_) {}
 
     final localAppData = Platform.environment['LOCALAPPDATA'];

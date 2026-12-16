@@ -100,9 +100,20 @@ class VideoPipeline {
   void ReaderLoop();
   bool StartEncoder(std::string* error);
   void StopEncoder();
+  // Encoder hardware in ordine di preferenza per la GPU presente (NVENC per
+  // NVIDIA, QSV per Intel, AMF per AMD), poi software x264/x265.
+  enum class HwEncoder { kNvenc, kQsv, kAmf, kSoftware };
+  HwEncoder CurrentEncoder() const {
+    return candidates_.empty() ? HwEncoder::kSoftware
+                               : candidates_[candidate_index_.load()];
+  }
+  std::vector<HwEncoder> BuildEncoderCandidates() const;
+  bool TryAdvanceEncoder();
+  static const char* EncoderName(HwEncoder enc);
   // Encoder software: fallback x264/x265 oppure VP9/AV1 (sempre software).
   bool IsSoftwareEncoder() const {
-    return software_fallback_ || codec_ == kCodecVp9 || codec_ == kCodecAv1;
+    return codec_ == kCodecVp9 || codec_ == kCodecAv1 ||
+           CurrentEncoder() == HwEncoder::kSoftware;
   }
   bool InitDxgi();
   void ReleaseDxgi();
@@ -230,8 +241,19 @@ class VideoPipeline {
   int64_t high_since_ms_ = 0;
   int64_t low_since_ms_ = 0;
   std::atomic<int64_t> encoder_start_ms_{0};
-  bool encoder_is_amf_ = false;
-  bool software_fallback_ = false;
+  // Candidati encoder scelti in base alla GPU e indice di quello in uso.
+  std::vector<HwEncoder> candidates_;
+  std::atomic<size_t> candidate_index_{0};
+  UINT adapter_vendor_ = 0;
+  // Dimensioni con cui è stato avviato l'encoder in esecuzione: se lo schermo
+  // cambia risoluzione la pipe va riavviata con le nuove dimensioni.
+  std::atomic<int> encoder_pipe_w_{0};
+  std::atomic<int> encoder_pipe_h_{0};
+  // Protegge stdin_w_: la chiusura non deve avvenire mentre la cattura scrive.
+  std::mutex stdin_mutex_;
+  // Vero appena l'encoder produce il primo byte: se resta falso per alcuni
+  // secondi l'encoder è bloccato e si passa al candidato successivo.
+  std::atomic<bool> encoder_output_seen_{false};
   // Il thread lettore è l'unico proprietario del ciclo di vita del processo
   // ffmpeg: il cambio di bitrate gli passa solo una richiesta. Chiudere i pipe
   // da un altro thread mentre il lettore è bloccato in ReadFile lo farebbe

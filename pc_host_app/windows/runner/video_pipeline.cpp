@@ -146,6 +146,7 @@ bool VideoPipeline::InitDxgi() {
   // alla cattura GDI BitBlt, stabile anche senza GPU.
   DXGI_ADAPTER_DESC adesc{};
   if (SUCCEEDED(adapter->GetDesc(&adesc))) {
+    adapter_vendor_ = adesc.VendorId;
     const std::wstring name = adesc.Description;
     if (name.find(L"VMware") != std::wstring::npos ||
         name.find(L"VirtualBox") != std::wstring::npos ||
@@ -498,6 +499,8 @@ bool VideoPipeline::InitGdiCapture() {
   x_offsets_.clear();
   x_weight_.clear();
   video_proc_ok_ = false;
+  // Cattura GDI: nessuna GPU utilizzabile per l'encoding hardware.
+  adapter_vendor_ = 0;
   gdi_mode_ = true;
   fprintf(stderr, "[PIPE] cattura GDI: %dx%d -> %dx%d\n", native_w_, native_h_,
           out_w_, out_h_);
@@ -759,17 +762,16 @@ bool VideoPipeline::StartEncoder(std::string* error) {
                      std::to_wstring(pipe_h_) + L" -r " +
                      std::to_wstring(fps_) + L" -i pipe:0";
 
-  const bool amf_codec =
-      (codec_ == kCodecH264 || codec_ == kCodecH265) && !software_fallback_;
-  // AMF accetta direttamente il frame BGRA e fa la conversione NV12 lui
-  // stesso: niente swscale sulla CPU. Gli encoder software/VP9/AV1 ricevono
-  // NV12 già pronto (stesso percorso di prima).
+  const HwEncoder enc = CurrentEncoder();
+  // Solo AMF accetta direttamente il frame BGRA e converte in NV12 da solo.
+  // NVENC, QSV, x264/x265 e VP9/AV1 ricevono NV12 (conversione ffmpeg).
+  const bool direct_bgra = enc == HwEncoder::kAmf;
   std::wstring vf;
   if (pipe_w_ != out_w_ || pipe_h_ != out_h_) {
     vf += L"scale=" + std::to_wstring(out_w_) + L":" +
           std::to_wstring(out_h_) + L":flags=bilinear+accurate_rnd";
   }
-  if (!amf_codec) {
+  if (!direct_bgra) {
     if (!vf.empty()) vf += L",";
     vf += L"format=nv12";
   }
@@ -797,17 +799,17 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   };
 
   annexb_mode_ = false;
-  encoder_is_amf_ = false;
   std::wstring output_format = L"ivf";
 
   if (codec_ == kCodecH264 || codec_ == kCodecH265) {
-    // H.264/H.265: hardware AMF, con fallback software se l'encoder hardware
-    // non è disponibile (GPU diversa, driver vecchi, ffmpeg senza AMF).
+    // H.264/H.265: encoder hardware della GPU presente (NVENC per NVIDIA, QSV
+    // per Intel, AMF per AMD) e fallback software x264/x265. Stesse logiche di
+    // RustDesk e Sunshine: CBR a bassa latenza, nessun B-frame, AUD per il
+    // parser Annex-B.
     const bool hevc = codec_ == kCodecH265;
     annexb_mode_ = true;
     output_format = hevc ? L"hevc" : L"h264";
-    if (software_fallback_) {
-      encoder_is_amf_ = false;
+    if (enc == HwEncoder::kSoftware) {
       cmd += hevc ? L"libx265" : L"libx264";
       // aud=1 è indispensabile: senza Access Unit Delimiter non sapremmo dove
       // finisce un frame nel flusso Annex-B.
@@ -819,14 +821,34 @@ bool VideoPipeline::StartEncoder(std::string* error) {
                L"-x264-params aud=1:repeat-headers=1:scenecut=0";
       }
       cmd += rate_args(vbv_kbits);
+    } else if (enc == HwEncoder::kNvenc) {
+      // NVIDIA NVENC: preset più veloce (p1), tuning low latency, CBR,
+      // nessun ritardo di riordino, IDR forzati e AUD per il parser.
+      cmd += hevc ? L"hevc_nvenc" : L"h264_nvenc";
+      cmd += L" -preset p1 -tune ll -rc cbr -zerolatency 1 -delay 0 -bf 0";
+      cmd += L" -rc-lookahead 0 -forced-idr 1 -aud 1";
+      cmd += rate_args(vbv_kbits);
+      if (hevc) {
+        cmd += L" -profile:v main";
+      } else {
+        cmd += L" -profile:v high -level 4.2";
+      }
+    } else if (enc == HwEncoder::kQsv) {
+      // Intel Quick Sync: preset veryfast, nessun look-ahead, profondità 1
+      // (niente coda di frame), nessun B-frame, CBR senza ritardo.
+      cmd += hevc ? L"hevc_qsv" : L"h264_qsv";
+      cmd += L" -preset veryfast -look_ahead 0 -async_depth 1 -bf 0 -aud 1";
+      cmd += L" -low_delay_brc 1 -forced_idr 1";
+      cmd += rate_args(vbv_kbits);
+      if (hevc) {
+        cmd += L" -profile:v main";
+      } else {
+        cmd += L" -profile:v high";
+      }
     } else {
-      encoder_is_amf_ = true;
+      // AMD AMF (valori presi da Sunshine): VBAQ attivo, preanalysis spento,
+      // nessun B-frame, 1 slice, CBR + HRD.
       cmd += hevc ? L"hevc_amf" : L"h264_amf";
-      // Valori di Sunshine (riferimento open source per lo streaming a bassa
-      // latenza): VBAQ attivo, preanalysis spento, nessun B-frame, 1 slice.
-      // CBR + HRD: è la configurazione che funziona con tutti i codec e che
-      // dava la qualità migliore su questa GPU. Il VBR rendeva VP9/H.265
-      // instabili.
       cmd += L" -usage lowlatency_high_quality -quality quality";
       cmd += L" -rc cbr -vbaq 1 -preencode 0 -enforce_hrd 1";
       // Tetto esplicito sulla singola access unit (2 Mbit = 250 KB): vale
@@ -887,24 +909,30 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   }
 
   proc_ = pi;
-  stdin_w_ = in_w;
+  {
+    std::lock_guard<std::mutex> slock(stdin_mutex_);
+    stdin_w_ = in_w;
+  }
   stdout_r_ = out_r;
+  encoder_pipe_w_ = pipe_w_;
+  encoder_pipe_h_ = pipe_h_;
+  encoder_output_seen_ = false;
+  encoder_start_ms_ = static_cast<int64_t>(GetTickCount64());
   encoder_alive_ = true;
+  fprintf(stderr, "[PIPE] encoder %s avviato (%dx%d, %d kbps, %d fps)\n",
+          EncoderName(enc), pipe_w_, pipe_h_, br, fps_.load());
   return true;
 }
 
 void VideoPipeline::StopEncoder() {
   std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
   encoder_alive_ = false;
-  if (stdin_w_) {
-    CloseHandle(stdin_w_);
-    stdin_w_ = nullptr;
-  }
+  // Terminare prima il processo: la pipe di ingresso si chiude e l'eventuale
+  // WriteFile in corso nel thread di cattura fallisce subito. Solo dopo si
+  // chiudono gli handle, così nessuno usa un handle già chiuso.
   if (proc_.hProcess) {
-    if (WaitForSingleObject(proc_.hProcess, 500) == WAIT_TIMEOUT) {
-      TerminateProcess(proc_.hProcess, 0);
-      WaitForSingleObject(proc_.hProcess, 500);
-    }
+    TerminateProcess(proc_.hProcess, 0);
+    WaitForSingleObject(proc_.hProcess, 500);
     CloseHandle(proc_.hProcess);
     proc_.hProcess = nullptr;
   }
@@ -912,14 +940,77 @@ void VideoPipeline::StopEncoder() {
     CloseHandle(proc_.hThread);
     proc_.hThread = nullptr;
   }
+  {
+    std::lock_guard<std::mutex> slock(stdin_mutex_);
+    if (stdin_w_) {
+      CloseHandle(stdin_w_);
+      stdin_w_ = nullptr;
+    }
+  }
   // Il read end della pipe stdout va chiuso a ogni riavvio dell'encoder:
   // prima restava aperto e StartEncoder lo sovrascriveva (handle perso).
-  // Si chiude dopo aver fermato il processo, così eventuali ReadFile in corso
-  // non leggono da un handle chiuso.
   if (stdout_r_) {
     CloseHandle(stdout_r_);
     stdout_r_ = nullptr;
   }
+}
+
+const char* VideoPipeline::EncoderName(HwEncoder enc) {
+  switch (enc) {
+    case HwEncoder::kNvenc:
+      return "NVENC (NVIDIA)";
+    case HwEncoder::kQsv:
+      return "QSV (Intel)";
+    case HwEncoder::kAmf:
+      return "AMF (AMD)";
+    case HwEncoder::kSoftware:
+      return "software";
+  }
+  return "software";
+}
+
+std::vector<VideoPipeline::HwEncoder> VideoPipeline::BuildEncoderCandidates()
+    const {
+  if (codec_ != kCodecH264 && codec_ != kCodecH265) {
+    return {HwEncoder::kSoftware};
+  }
+  // Cattura GDI = VM o desktop senza GPU utilizzabile: niente encoder hardware.
+  if (gdi_mode_) return {HwEncoder::kSoftware};
+  // Ordine in base al produttore della GPU collegata (VendorId PCI), poi gli
+  // altri encoder hardware presenti (es. iGPU Intel + scheda NVIDIA) e infine
+  // il fallback software.
+  switch (adapter_vendor_) {
+    case 0x10DE:  // NVIDIA
+      return {HwEncoder::kNvenc, HwEncoder::kQsv, HwEncoder::kAmf,
+              HwEncoder::kSoftware};
+    case 0x8086:  // Intel
+      return {HwEncoder::kQsv, HwEncoder::kNvenc, HwEncoder::kAmf,
+              HwEncoder::kSoftware};
+    case 0x1002:  // AMD
+    case 0x1022:
+      return {HwEncoder::kAmf, HwEncoder::kNvenc, HwEncoder::kQsv,
+              HwEncoder::kSoftware};
+    default:
+      return {HwEncoder::kNvenc, HwEncoder::kQsv, HwEncoder::kAmf,
+              HwEncoder::kSoftware};
+  }
+}
+
+bool VideoPipeline::TryAdvanceEncoder() {
+  std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
+  const size_t next = candidate_index_.load() + 1;
+  if (next >= candidates_.size()) return false;
+  candidate_index_.store(next);
+  const HwEncoder enc = CurrentEncoder();
+  // Dopo il fallback software la CPU codifica: tetto a 30 fps.
+  if (enc == HwEncoder::kSoftware) {
+    const int capped = std::min(fps_.load(), 30);
+    fps_ = capped;
+    if (feed_fps_.load() > capped) feed_fps_ = capped;
+  }
+  fprintf(stderr, "[PIPE] encoder non disponibile, provo: %s\n",
+          EncoderName(enc));
+  return true;
 }
 
 bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
@@ -936,13 +1027,6 @@ bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
   stable_seconds_ = 0;
   parameter_sets_.clear();
   fps_ = std::max(5, std::min(fps, 120));
-  // Encoder software (VM senza GPU, fallback x264/x265, VP9/AV1): a 1080p
-  // 60 fps la CPU non tiene. Come RustDesk (custom_fps 30) e Sunshine si usa
-  // 30 fps come tetto: meno frame persi e nessuno stallo dell'app.
-  if (IsSoftwareEncoder()) {
-    fps_ = std::min(fps_.load(), 30);
-  }
-  feed_fps_ = fps_.load();
   fps_cap_ = 0;
   requested_fps_ = 0;
   // Stato per-sessione: senza reset, i timestamp o le statistiche della
@@ -976,6 +1060,20 @@ bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
     if (error) *error = "dimensioni schermo non valide";
     return false;
   }
+  // Encoder hardware in ordine di preferenza per la GPU presente; in VM o
+  // senza GPU si parte direttamente dal software.
+  candidates_ = BuildEncoderCandidates();
+  candidate_index_ = 0;
+  encoder_pipe_w_ = 0;
+  encoder_pipe_h_ = 0;
+  encoder_output_seen_ = false;
+  // Encoder software (VM senza GPU, fallback x264/x265, VP9/AV1): a 1080p
+  // 60 fps la CPU non tiene. Come RustDesk (custom_fps 30) e Sunshine si usa
+  // 30 fps come tetto: meno frame persi e nessuno stallo dell'app.
+  if (IsSoftwareEncoder()) {
+    fps_ = std::min(fps_.load(), 30);
+  }
+  feed_fps_ = fps_.load();
   if (!StartEncoder(error)) {
     ReleaseDxgi();
     ReleaseGdiCapture();
@@ -1310,6 +1408,22 @@ void VideoPipeline::CaptureLoop() {
     // fase resta agganciata al compositor invece di inseguirlo.
     next_allowed = (idle && !gdi_mode_) ? std::chrono::steady_clock::now()
                                         : t_capture0 + frame_interval;
+    // Se lo schermo ha cambiato risoluzione (es. ingrandito o modalità
+    // diversa) l'encoder in esecuzione ha una pipe di un'altra dimensione:
+    // va riavviato con le nuove dimensioni prima di scrivere altri frame.
+    if (pipe_w_ != encoder_pipe_w_.load() ||
+        pipe_h_ != encoder_pipe_h_.load()) {
+      if (!restart_requested_.load()) {
+        fprintf(stderr,
+                "[PIPE] risoluzione cambiata: %dx%d -> %dx%d, riavvio "
+                "encoder\n",
+                encoder_pipe_w_.load(), encoder_pipe_h_.load(), pipe_w_,
+                pipe_h_);
+        restart_requested_ = true;
+      }
+      Sleep(5);
+      continue;
+    }
     const int64_t now = NowEpochMicros();
     const bool keepalive = now - last_send > 250000;
     if (!has_update && !keepalive) {
@@ -1326,20 +1440,28 @@ void VideoPipeline::CaptureLoop() {
       pts_queue_.push_back(now);
     }
     capture_ts_us_ = now;
-    const uint8_t* data = frame_.data();
-    size_t remaining = frame_.size();
     bool failed = false;
-    while (remaining > 0) {
-      const DWORD chunk =
-          static_cast<DWORD>(remaining > (1u << 20) ? (1u << 20) : remaining);
-      DWORD written = 0;
-      if (!WriteFile(stdin_w_, data, chunk, &written, nullptr) ||
-          written == 0) {
-        failed = true;
-        break;
+    {
+      // Il lock protegge stdin_w_ dalla chiusura di StopEncoder, che termina
+      // prima ffmpeg (la WriteFile bloccata si sblocca) e solo dopo chiude
+      // l'handle.
+      std::lock_guard<std::mutex> slock(stdin_mutex_);
+      HANDLE stdin_h = stdin_w_;
+      const uint8_t* data = frame_.data();
+      size_t remaining = frame_.size();
+      if (!stdin_h) failed = true;
+      while (!failed && remaining > 0) {
+        const DWORD chunk =
+            static_cast<DWORD>(remaining > (1u << 20) ? (1u << 20) : remaining);
+        DWORD written = 0;
+        if (!WriteFile(stdin_h, data, chunk, &written, nullptr) ||
+            written == 0) {
+          failed = true;
+          break;
+        }
+        data += written;
+        remaining -= written;
       }
-      data += written;
-      remaining -= written;
     }
     if (failed) {
       encoder_alive_ = false;
@@ -1348,28 +1470,16 @@ void VideoPipeline::CaptureLoop() {
         std::lock_guard<std::mutex> lock(pts_mutex_);
         if (!pts_queue_.empty()) pts_queue_.pop_front();
       }
-      // Un riavvio per cambio bitrate o per una PLI chiude lo stdin: non è un
-      // guasto, e non deve far scattare il fallback software (che poi resta
-      // per sempre).
+      // Un riavvio per cambio bitrate o per una PLI chiude l'encoder: non è
+      // un guasto, e non deve far scattare il fallback.
       if (restarting_.load() || restart_requested_.load()) {
         Sleep(1);
         continue;
       }
-      // Se l'encoder hardware non parte (GPU diversa, driver, ffmpeg senza
-      // AMF) si passa a quello software invece di lasciare il video nero.
-      if (!software_fallback_ &&
-          (codec_ == kCodecH264 || codec_ == kCodecH265)) {
-        software_fallback_ = true;
-        // Dopo il fallback la CPU codifica in software: tetto a 30 fps.
-        fps_ = std::min(fps_.load(), 30);
-        if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
-        fprintf(stderr, "[PIPE] encoder hardware non disponibile: uso %s "
-                        "software\n",
-                codec_ == kCodecH265 ? "H.265" : "H.264");
-        restart_requested_ = true;
-        Sleep(20);
-        continue;
-      }
+      // Encoder morto durante la scrittura: si prova il candidato successivo
+      // (NVENC -> QSV -> AMF -> software) o si riavvia il software.
+      TryAdvanceEncoder();
+      restart_requested_ = true;
       Sleep(20);
       continue;
     }
@@ -1418,7 +1528,14 @@ void VideoPipeline::ReaderLoop() {
       std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
       if (!running_.load()) break;
       restarting_ = true;
-      Sleep(2); // lascia finire l'eventuale WriteFile del thread di cattura
+      // Se anche il software è morto appena partito, si evita un ciclo
+      // infinito di riavvii a raffica.
+      const int64_t alive_ms =
+          static_cast<int64_t>(GetTickCount64()) - encoder_start_ms_.load();
+      if (CurrentEncoder() == HwEncoder::kSoftware && alive_ms >= 0 &&
+          alive_ms < 500) {
+        Sleep(static_cast<DWORD>(500 - alive_ms));
+      }
       StopEncoder();
       buffer.clear();
       header_parsed = false;
@@ -1430,7 +1547,6 @@ void VideoPipeline::ReaderLoop() {
       std::string ignored;
       if (StartEncoder(&ignored)) {
         encoder_alive_ = true;
-        encoder_start_ms_ = static_cast<int64_t>(GetTickCount64());
       }
       restarting_ = false;
       continue;
@@ -1445,6 +1561,20 @@ void VideoPipeline::ReaderLoop() {
       continue;
     }
 
+    // Encoder avviato ma senza nessun output (driver bloccato, GPU occupata):
+    // dopo 4 secondi si passa al candidato successivo o si riavvia.
+    if (encoder_alive_.load() && !encoder_output_seen_.load()) {
+      const int64_t started = encoder_start_ms_.load();
+      if (started != 0 &&
+          static_cast<int64_t>(GetTickCount64()) - started > 4000) {
+        fprintf(stderr, "[PIPE] encoder senza output da 4s: riavvio\n");
+        encoder_alive_ = false;
+        TryAdvanceEncoder();
+        restart_requested_ = true;
+        Sleep(5);
+        continue;
+      }
+    }
     // PeekNamedPipe invece di una ReadFile bloccante: così possiamo accorgerci
     // di una richiesta di riavvio anche quando l'encoder non ha ancora
     // prodotto output (schermo fermo).
@@ -1453,19 +1583,12 @@ void VideoPipeline::ReaderLoop() {
       // Pipe chiuso (encoder terminato): aspetta un riavvio o l'arresto.
       if (!running_.load()) break;
       encoder_alive_ = false;
-      // Se ffmpeg esce subito (es. encoder hardware AMF non disponibile in una
-      // VM o su una GPU diversa) il thread di cattura non arriva mai a
-      // WriteFile: senza questo controllo il video resterebbe a 0 fps.
-      if (!restarting_.load() && !restart_requested_.load() &&
-          !software_fallback_ &&
-          (codec_ == kCodecH264 || codec_ == kCodecH265)) {
-        software_fallback_ = true;
-        // Dopo il fallback la CPU codifica in software: tetto a 30 fps.
-        fps_ = std::min(fps_.load(), 30);
-        if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
-        fprintf(stderr, "[PIPE] encoder hardware non disponibile: uso %s "
-                        "software\n",
-                codec_ == kCodecH265 ? "H.265" : "H.264");
+      // Se ffmpeg esce subito (encoder hardware non disponibile o guasto) il
+      // thread di cattura non arriva mai a WriteFile: senza questo controllo
+      // il video resterebbe a 0 fps. Si passa al candidato successivo
+      // (NVENC -> QSV -> AMF -> software).
+      if (!restarting_.load() && !restart_requested_.load()) {
+        TryAdvanceEncoder();
         restart_requested_ = true;
       }
       Sleep(5);
@@ -1484,6 +1607,7 @@ void VideoPipeline::ReaderLoop() {
       Sleep(1);
       continue;
     }
+    encoder_output_seen_ = true;
 
     if (annexb_mode_) {
       ParseAnnexB(buffer, emitted, chunk, read);
@@ -1527,6 +1651,7 @@ void VideoPipeline::ReaderLoop() {
       buffer.erase(buffer.begin(), buffer.begin() + static_cast<long>(offset));
     }
   }
+  encoder_alive_ = false;
   if (stdout_r_) {
     CloseHandle(stdout_r_);
     stdout_r_ = nullptr;

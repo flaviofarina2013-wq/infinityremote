@@ -1,5 +1,7 @@
 #include "controller_bridge.h"
 
+#include <d3d11.h>
+#include <dxgi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -242,6 +244,51 @@ bool SpawnFfmpeg(const std::string& ffmpeg_path, const std::wstring& args,
   return true;
 }
 
+// Vero se il PC ha una GPU vera (NVIDIA, Intel o AMD): il decoder FFmpeg può
+// usare D3D11VA. Nelle VM senza GPU si resta sul decoder software.
+bool HasHardwareVideoAdapter() {
+  ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;
+  D3D_FEATURE_LEVEL level{};
+  const HRESULT hr = D3D11CreateDevice(
+      nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+      D3D11_SDK_VERSION, &device, &level, &context);
+  if (FAILED(hr) || !device) {
+    if (context) context->Release();
+    if (device) device->Release();
+    return false;
+  }
+  bool ok = false;
+  IDXGIDevice* dxgi_dev = nullptr;
+  if (SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice),
+                                       reinterpret_cast<void**>(&dxgi_dev))) &&
+      dxgi_dev) {
+    IDXGIAdapter* adapter = nullptr;
+    if (SUCCEEDED(dxgi_dev->GetParent(__uuidof(IDXGIAdapter),
+                                      reinterpret_cast<void**>(&adapter))) &&
+        adapter) {
+      DXGI_ADAPTER_DESC desc{};
+      if (SUCCEEDED(adapter->GetDesc(&desc))) {
+        const std::wstring name = desc.Description;
+        const bool virtual_gpu =
+            name.find(L"VMware") != std::wstring::npos ||
+            name.find(L"VirtualBox") != std::wstring::npos ||
+            name.find(L"Basic Render") != std::wstring::npos ||
+            name.find(L"Basic Display") != std::wstring::npos ||
+            name.find(L"Hyper-V") != std::wstring::npos;
+        ok = !virtual_gpu &&
+             (desc.VendorId == 0x10DE || desc.VendorId == 0x8086 ||
+              desc.VendorId == 0x1002);
+      }
+      adapter->Release();
+    }
+    dxgi_dev->Release();
+  }
+  if (context) context->Release();
+  device->Release();
+  return ok;
+}
+
 }  // namespace
 
 ControllerBridge::ControllerBridge(flutter::BinaryMessenger* messenger,
@@ -377,8 +424,10 @@ void ControllerBridge::HandleMethodCall(
         flutter::EncodableValue(frame_h_.load());
     map[flutter::EncodableValue("audio")] =
         flutter::EncodableValue(audio_running_.load());
-    map[flutter::EncodableValue("active")] =
-        flutter::EncodableValue(session_active_.load());
+    // "active" = sessione E decoder video in funzione: se ffmpeg esce, Dart
+    // se ne accorge e chiede un keyframe per riavviarlo.
+    map[flutter::EncodableValue("active")] = flutter::EncodableValue(
+        session_active_.load() && video_running_.load());
     result->Success(flutter::EncodableValue(std::move(map)));
     return;
   }
@@ -676,8 +725,16 @@ bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
   // causa 0 frame in uscita. -probesize 32 -analyzeduration 0 evitano che
   // l'analisi dell'input resti in attesa su stream lenti (telefono con
   // schermo quasi fermo); -flags low_delay tiene bassa la latenza.
+  // Decodifica hardware (D3D11VA) su NVIDIA/Intel/AMD quando il PC ha una GPU
+  // vera: la CPU resta libera. Se il decoder hardware non produce frame si
+  // torna al software al keyframe successivo (video_hw_disabled_).
+  video_hw_accel_ = !video_hw_disabled_ && (codec == 3 || codec == 4) &&
+                    HasHardwareVideoAdapter();
+  const std::wstring hw_args =
+      video_hw_accel_ ? L"-hwaccel d3d11va " : L"";
   const std::wstring args =
-      L"-hide_banner -loglevel error -probesize 32 -analyzeduration 0 "
+      L"-hide_banner -loglevel error " + hw_args +
+      L"-probesize 32 -analyzeduration 0 "
       L"-flags low_delay -f " +
       fmt +
       L" -i pipe:0 -an -sn -dn -vf format=bgra -fps_mode passthrough "
@@ -755,6 +812,10 @@ void ControllerBridge::VideoWriterLoop() {
     }
     if (!video_stdin_) {
       // Decoder morto: azzero il flag così il prossimo frame lo riavvia.
+      if (video_hw_accel_ && decoded_frames_.load() == 0) {
+        video_hw_disabled_ = true;
+        fprintf(stderr, "[CTRL] decoder hardware non disponibile: uso software\n");
+      }
       video_running_ = false;
       break;
     }
@@ -773,6 +834,10 @@ void ControllerBridge::VideoWriterLoop() {
       offset += written;
     }
     if (failed) {
+      if (video_hw_accel_ && decoded_frames_.load() == 0) {
+        video_hw_disabled_ = true;
+        fprintf(stderr, "[CTRL] decoder hardware non disponibile: uso software\n");
+      }
       video_running_ = false;
       break;
     }
@@ -789,15 +854,19 @@ void ControllerBridge::VideoReaderLoop() {
     return;
   }
   std::vector<uint8_t> chunk(1 << 18);
+  bool got_frame = false;
+  bool decoder_died = false;
   while (video_running_.load()) {
     DWORD read = 0;
     if (!video_stdout_) {
+      decoder_died = true;
       video_running_ = false;
       break;
     }
     if (!ReadFile(video_stdout_, chunk.data(), static_cast<DWORD>(chunk.size()),
                   &read, nullptr) ||
         read == 0) {
+      decoder_died = true;
       video_running_ = false;
       break;
     }
@@ -817,11 +886,18 @@ void ControllerBridge::VideoReaderLoop() {
       frame_h_ = fh;
     }
     decoded_frames_++;
+    got_frame = true;
     video_accum_.erase(video_accum_.begin(),
                        video_accum_.begin() + complete * frame_bytes);
     if (overlay_ && IsWindow(overlay_)) {
       PostMessage(overlay_, kMsgRedraw, 0, 0);
     }
+  }
+  // Decoder hardware morto senza decodificare nulla: dal prossimo keyframe
+  // (il controller lo richiede da solo) si usa il decoder software.
+  if (!got_frame && decoder_died && video_hw_accel_) {
+    video_hw_disabled_ = true;
+    fprintf(stderr, "[CTRL] decoder hardware non disponibile: uso software\n");
   }
 }
 
