@@ -1,0 +1,10 @@
+# Copia questo file in android/key.properties e compila i valori.
+# Non committare key.properties ne il keystore.
+# In alternativa usa le variabili d'ambiente:
+#   ANDROID_KEYSTORE_FILE, ANDROID_KEYSTORE_PASSWORD,
+#   ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+# storeFile: percorso relativo ad android/ oppure percorso assoluto.
+storeFile=keystore/infinityremote-release.jks
+storePassword=cambia-questa-password
+keyAlias=infinityremote
+keyPassword=cambia-questa-password

@@ -51,8 +51,15 @@ L'app PC mostra la riga **"IP da inserire nel telefono"** con l'indirizzo
 corretto (e un pulsante per copiarlo).
 
 > Se l'installazione dell'APK fallisce con
-> `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, disinstalla prima la vecchia app
-> (`adb uninstall com.controlloremoto.mobile_controller_app`).
+> `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, l'APK ha una chiave di firma
+> diversa da quella installata. Per aggiornare serve un APK firmato con la
+> stessa chiave, che conserva i dati dell'app. Se invece disinstalli la
+> vecchia app (`adb uninstall com.controlloremoto.mobile_controller_app`) e
+> installi l'APK nuovo, l'app perde i suoi dati locali
+> (`controller_token.hex`, `controller_config.json` in `/data/data/<pkg>/files`)
+> e ne crea di nuovi al primo avvio. Dopo il primo rilascio firmato con la
+> chiave ufficiale, gli aggiornamenti successivi con la stessa chiave
+> conservano i dati senza disinstallare.
 
 ## Comandi sul telefono
 
@@ -118,14 +125,105 @@ cd pc_host_app
 flutter pub get --enforce-lockfile
 flutter build windows --release --no-pub
 
-# App Telefono
+# App Telefono (serve una chiave di firma release, vedi sotto)
 cd mobile_controller_app
 flutter pub get --enforce-lockfile
-flutter build apk --release --no-pub
+flutter build apk --release
 ```
+
+Per l'APK release non usare `--no-pub`: senza `pub get` la build puo non
+rigenerare `android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java`
+(serve ad esempio per `integration_test`).
 
 La CI in `.github/workflows/ci.yml` esegue gli stessi controlli su ogni pull
 request (Rust, app PC, app Telefono) e salva i log come artefatto se fallisce.
+Il workflow `.github/workflows/release.yml` prepara gli artefatti della
+release (vedi sotto).
+
+## Firma Android e release
+
+### Firma di release
+
+La build release dell'APK richiede una chiave di firma. I task Gradle di
+release (`assembleRelease`, `bundleRelease`, `build`, `assemble`) si fermano
+con errore se la chiave manca; la build debug funziona senza chiave e usa la
+firma debug.
+
+Le credenziali si possono dare in due modi. Le variabili d'ambiente vincono
+sul file.
+
+Variabili d'ambiente:
+
+- `ANDROID_KEYSTORE_FILE`: percorso del keystore (assoluto o relativo a
+  `android/`).
+- `ANDROID_KEYSTORE_PASSWORD`.
+- `ANDROID_KEY_ALIAS`.
+- `ANDROID_KEY_PASSWORD`.
+
+File `mobile_controller_app/android/key.properties` (vedi
+`android/key.properties.example`):
+
+```properties
+storeFile=keystore/infinityremote-release.jks
+storePassword=cambia-questa-password
+keyAlias=infinityremote
+keyPassword=cambia-questa-password
+```
+
+Non committare `key.properties` ne il keystore.
+
+```powershell
+# esempio con variabili d'ambiente (PowerShell)
+$env:ANDROID_KEYSTORE_FILE = "C:/percorso/infinityremote-release.jks"
+$env:ANDROID_KEYSTORE_PASSWORD = "..."
+$env:ANDROID_KEY_ALIAS = "infinityremote"
+$env:ANDROID_KEY_PASSWORD = "..."
+cd mobile_controller_app
+flutter build apk --release
+```
+
+> Un APK firmato con una chiave diversa non aggiorna un'APK gia installato
+> (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Disinstallare cancella i dati
+> locali dell'app, come spiegato sopra.
+
+### Manifest e verifica della release
+
+- `RELEASE_MANIFEST.json`: schema 1, tag `v1.9.3`, elenco degli artefatti
+  (APK, ZIP portatile, Setup, `vc_redist`), dimensioni e SHA-256, versione e
+  compatibilita del protocollo, stato della firma
+  (`android_signing.status`), certificato atteso
+  (`expected_certificate_sha256`), percorso di aggiornamento supportato.
+- `scripts/verify-release.py`: controlla il manifest e gli artefatti in
+  `dist/`. Uso:
+  ```powershell
+  py -3 scripts/verify-release.py --manifest RELEASE_MANIFEST.json --dist dist
+  py -3 scripts/verify-release.py --check-apk-signature dist/InfinityRemote-Telefono-1.9.3.apk
+  ```
+  Il gate di pubblicazione fallisce se `expected_certificate_sha256` e
+  vuoto oppure se l'APK in `dist/` e firmato debug o non e pubblicabile.
+
+Stato attuale: la chiave ufficiale non e disponibile, quindi
+`expected_certificate_sha256` e `null` e `android_signing.status` e
+`blocked`. L'APK in `dist/` e firmato debug: la release non e pubblicabile
+finche non viene impostato il certificato ufficiale.
+
+### Workflow di release
+
+`.github/workflows/release.yml` si avvia con `workflow_dispatch` o con un tag
+`v*`. Fa due job:
+
+- `apk`: decodifica il keystore dal secret `ANDROID_KEYSTORE_BASE64` (con
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`)
+  in `$RUNNER_TEMP/infinityremote-release.jks`, costruisce l'APK release,
+  esegue `--check-apk-signature` come gate prima di caricare l'APK, poi
+  carica gli altri artefatti.
+- `windows`: costruisce l'app PC, prepara lo ZIP portatile con
+  `Compress-Archive` e il Setup con Inno Setup (`ISCC.exe`, installato via
+  Chocolatey se assente) e carica gli artefatti.
+
+Non crea release GitHub automatiche. Il workflow non e stato eseguito su
+GitHub; gli hash nel manifest vanno aggiornati dopo una build con la chiave
+ufficiale, perche rebuild successivi non sono garantiti identici.
 
 ## Come viene scelta la rete
 

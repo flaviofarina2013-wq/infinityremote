@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "name": "InfinityRemote",
+  "tag": "v1.9.3",
+  "generated_at_utc": "2026-12-17",
+  "protocol": {
+    "version": "0x02",
+    "legacy_versions_accepted": [
+      "0x01"
+    ],
+    "note": "Il server Rendez-Vous accetta anche pacchetti v0x01 e risponde con ConnectErrCode UpdateRequired (5); nessuna sessione viene creata per client legacy."
+  },
+  "versioning": {
+    "policy": "independent",
+    "note": "Le versioni dei componenti sono indipendenti e seguono il proprio ciclo di rilascio. Il tag e la versione del pacchetto (installer e app Android) sono 1.9.3; PC Host e server mantengono le proprie versioni (1.2.2+5 e 1.0.0). La compatibilita si basa sulla versione del protocollo (0x02)."
+  },
+  "components": {
+    "rendezvous_server": {
+      "version": "1.0.0",
+      "protocol": "0x02",
+      "source": "rendezvous_server/",
+      "included_in": [
+        "dist/InfinityRemote-PC-Setup-1.9.3.exe"
+      ]
+    },
+    "pc_host_app": {
+      "version": "1.2.2",
+      "build": 5,
+      "source": "pc_host_app/",
+      "included_in": [
+        "dist/InfinityRemote-PC-Portable-1.9.3.zip",
+        "dist/InfinityRemote-PC-Setup-1.9.3.exe"
+      ]
+    },
+    "mobile_controller_app": {
+      "version": "1.9.3",
+      "build": 13,
+      "package": "com.controlloremoto.mobile_controller_app",
+      "source": "mobile_controller_app/",
+      "included_in": [
+        "dist/InfinityRemote-Telefono-1.9.3.apk"
+      ]
+    },
+    "installer": {
+      "version": "1.9.3",
+      "source": "installer/infinityremote.iss",
+      "included_in": [
+        "dist/InfinityRemote-PC-Setup-1.9.3.exe"
+      ]
+    },
+    "vc_redist": {
+      "version": "14.44.35211.0",
+      "publisher": "Microsoft Corporation",
+      "included_in": [
+        "dist/vc_redist.x64.exe"
+      ]
+    }
+  },
+  "android_signing": {
+    "package": "com.controlloremoto.mobile_controller_app",
+    "expected_certificate_sha256": null,
+    "expected_certificate_dn": null,
+    "status": "blocked",
+    "status_note": "Nessuna chiave di distribuzione ufficiale disponibile. Gli APK in dist/ sono firmati con la chiave debug Android e non sono pubblicabili. La release resta bloccata finche expected_certificate_sha256 non viene impostato all'impronta del certificato della chiave ufficiale custodita fuori dal repository.",
+    "forbidden_debug_dn_suffix": "CN=Android Debug",
+    "forbidden_debug_certificates_sha256": [
+      "9c5e9950bd7e6bb2cfc96d6809f790d073945efe2ca16be2b1d4c38690f9bcfa"
+    ],
+    "current_dist_apk": {
+      "file": "dist/InfinityRemote-Telefono-1.9.3.apk",
+      "certificate_dn": "C=US, O=Android, CN=Android Debug",
+      "certificate_sha256": "9c5e9950bd7e6bb2cfc96d6809f790d073945efe2ca16be2b1d4c38690f9bcfa",
+      "certificate_sha1": "d10ccce00357d83028234ff293a36354966505db",
+      "publishable": false
+    },
+    "signing_inputs": {
+      "properties_file": "mobile_controller_app/android/key.properties (non committato; esempio in android/key.properties.example)",
+      "env": [
+        "ANDROID_KEYSTORE_FILE",
+        "ANDROID_KEYSTORE_PASSWORD",
+        "ANDROID_KEY_ALIAS",
+        "ANDROID_KEY_PASSWORD"
+      ],
+      "precedence": "Le variabili d'ambiente vincono sul file key.properties.",
+      "missing_key_behavior": "I task Gradle release, assemble e build falliscono con GradleException; la build debug funziona senza chiave."
+    }
+  },
+  "artifacts": [
+    {
+      "file": "dist/InfinityRemote-PC-Portable-1.9.3.zip",
+      "kind": "pc-portable",
+      "component": "pc_host_app",
+      "version": "1.9.3",
+      "component_version": "1.2.2+5",
+      "size": 50024006,
+      "sha256": "0c94b86a886e6204b907fd2dbbc0b0c7e008506cf3e0838b72c6d46da7eeffc6",
+      "metadata": {
+        "entries": 25,
+        "executables": [
+          "pc_host_app.exe",
+          "ffmpeg.exe"
+        ],
+        "pc_host_product_version": "1.2.2+5",
+        "includes_rendezvous_server": false
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-PC-Setup-1.9.3.exe",
+      "kind": "pc-installer",
+      "component": "installer",
+      "version": "1.9.3",
+      "size": 38113034,
+      "sha256": "8b765f2aa8e39805597a0f029ab53d5a78b4bb47eee09c75f30ec22d77592b44",
+      "metadata": {
+        "product_name": "InfinityRemote PC",
+        "product_version": "1.9.3",
+        "file_description": "InfinityRemote PC Setup",
+        "includes_pc_host": true,
+        "includes_rendezvous_server": true,
+        "server_version": "1.0.0"
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-Telefono-1.9.3.apk",
+      "kind": "android-apk",
+      "component": "mobile_controller_app",
+      "version": "1.9.3",
+      "size": 50754526,
+      "sha256": "68aed5831dc11dcc8ad1ee5958213682737038130a9f731fa64631be53fbff77",
+      "metadata": {
+        "package": "com.controlloremoto.mobile_controller_app",
+        "version_code": 13,
+        "version_name": "1.9.3",
+        "min_sdk": 24,
+        "target_sdk": 36,
+        "label": "InfinityRemote",
+        "native_abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "signing": "debug",
+        "publishable": false
+      }
+    },
+    {
+      "file": "dist/vc_redist.x64.exe",
+      "kind": "vc-redist",
+      "component": "vc_redist",
+      "version": "14.44.35211.0",
+      "size": 25635768,
+      "sha256": "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b",
+      "metadata": {
+        "product_name": "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.44.35211",
+        "product_version": "14.44.35211.0",
+        "file_version": "14.44.35211.0"
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-PC-Portable-1.9.2.zip",
+      "kind": "pc-portable",
+      "component": "pc_host_app",
+      "version": "1.9.2",
+      "component_version": "1.2.2+5",
+      "size": 50022437,
+      "sha256": "2a149addd17e0000d85d569da7a86260be3a5f4a5c0a92bc81ee4fb6e8013482",
+      "legacy": true,
+      "metadata": {
+        "note": "Artefatto della release precedente conservato in dist/."
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-PC-Setup-1.9.2.exe",
+      "kind": "pc-installer",
+      "component": "installer",
+      "version": "1.9.2",
+      "size": 38112258,
+      "sha256": "8c11bd4b1bd4fe1aae778340ff7ab366f758c3a537fbf658d307346c5d2ddb9c",
+      "legacy": true,
+      "metadata": {
+        "product_name": "InfinityRemote PC",
+        "product_version": "1.9.2",
+        "file_description": "InfinityRemote PC Setup",
+        "file_version": ""
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-Telefono-1.9.2.apk",
+      "kind": "android-apk",
+      "component": "mobile_controller_app",
+      "version": "1.9.2",
+      "size": 50688990,
+      "sha256": "7d3452336997ecdce70759e21533b8d00b174e12ff6c1c22c9df83d81c0c4429",
+      "legacy": true,
+      "metadata": {
+        "package": "com.controlloremoto.mobile_controller_app",
+        "version_code": 12,
+        "version_name": "1.9.2",
+        "min_sdk": 24,
+        "target_sdk": 36,
+        "signing": "debug",
+        "publishable": false
+      }
+    }
+  ],
+  "compatibility": {
+    "supported_upgrade_paths": [
+      {
+        "from": "1.9.2 (versionCode 12)",
+        "to": "1.9.3 (versionCode 13)",
+        "platform": "android",
+        "requirement": "Stessa chiave di firma. Senza chiave ufficiale la release 1.9.3 firmata con chiave diversa non aggiorna l'APK installato (INSTALL_FAILED_UPDATE_INCOMPATIBLE)."
+      }
+    ],
+    "protocol_compatibility": [
+      {
+        "client": "v0x02",
+        "server": "v0x02",
+        "result": "supportato"
+      },
+      {
+        "client": "v0x01 (legacy)",
+        "server": "v0x02",
+        "result": "aggiornamento richiesto: risposta UpdateRequired (codice 5), nessuna sessione creata"
+      }
+    ]
+  }
+}

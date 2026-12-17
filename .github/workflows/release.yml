@@ -1,0 +1,225 @@
+name: Release
+
+# Manuale (workflow_dispatch) oppure su tag v*.
+# Non crea release GitHub automatiche: carica solo gli artefatti come artifact.
+# L'APK viene caricato solo dopo il gate di firma (scripts/verify-release.py
+# --check-apk-signature). Se RELEASE_MANIFEST.json ha
+# expected_certificate_sha256 nullo il gate fallisce e nessun APK viene caricato.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: APK telefono firmato
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.7
+          channel: stable
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Controlla i segreti di firma
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Segreto mancante: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Configura i segreti ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+
+      - name: Decodifica il keystore di release
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          key_store_file="$(cygpath -m "$RUNNER_TEMP")/infinityremote-release.jks"
+          rm -f "$key_store_file"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key_store_file"
+          if [ ! -s "$key_store_file" ]; then
+            echo "::error::Keystore decodificato vuoto"
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_FILE=$key_store_file" >> "$GITHUB_ENV"
+
+      - name: Versione Flutter
+        shell: bash
+        run: flutter --version
+
+      - name: Dipendenze e build APK release
+        shell: bash
+        working-directory: mobile_controller_app
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          flutter pub get --enforce-lockfile 2>&1 | tee flutter-pub.log
+          # Senza --no-pub: la build release deve rigenerare GeneratedPluginRegistrant.java.
+          flutter build apk --release 2>&1 | tee flutter-build-release.log
+
+      - name: Gate firma APK
+        shell: bash
+        run: |
+          set -o pipefail
+          python scripts/verify-release.py \
+            --check-apk-signature mobile_controller_app/build/app/outputs/flutter-apk/app-release.apk \
+            2>&1 | tee verify-apk-signature.log
+
+      - name: Prepara l'artefatto APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version:[[:space:]]*\([^+]*\).*/\1/p' mobile_controller_app/pubspec.yaml | head -n1)"
+          if [ -z "$version" ]; then
+            echo "::error::Versione non trovata in mobile_controller_app/pubspec.yaml"
+            exit 1
+          fi
+          mkdir -p out-release
+          cp mobile_controller_app/build/app/outputs/flutter-apk/app-release.apk \
+            "out-release/InfinityRemote-Telefono-${version}.apk"
+          echo "Versione APK: $version"
+
+      - name: Carica APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: out-release/*.apk
+          if-no-files-found: error
+
+      - name: Salva log APK
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-release-apk
+          path: |
+            *.log
+            mobile_controller_app/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows:
+    name: PC Windows (portatile e installer)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installa toolchain Rust (da rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal --component rustfmt,clippy
+          rustup show active-toolchain
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.7
+          channel: stable
+          cache: true
+
+      - name: Versione Flutter
+        shell: bash
+        run: flutter --version
+
+      - name: Build server Rendez-Vous
+        shell: bash
+        working-directory: rendezvous_server
+        run: |
+          set -o pipefail
+          cargo build --release --locked 2>&1 | tee rust-build.log
+
+      - name: Build app PC Host
+        shell: bash
+        working-directory: pc_host_app
+        run: |
+          set -o pipefail
+          flutter pub get --enforce-lockfile 2>&1 | tee flutter-pub.log
+          flutter build windows --release --no-pub 2>&1 | tee flutter-build-windows.log
+
+      - name: Crea ZIP portatile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path 'mobile_controller_app/pubspec.yaml' -Pattern '^version:\s*([0-9.]+)' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not $version) { throw 'Versione non trovata in mobile_controller_app/pubspec.yaml' }
+          New-Item -ItemType Directory -Force -Path 'out-release' | Out-Null
+          $source = 'pc_host_app\build\windows\x64\runner\Release\*'
+          $dest = "out-release\InfinityRemote-PC-Portable-$version.zip"
+          Compress-Archive -Path $source -DestinationPath $dest -CompressionLevel Optimal -Force
+          Get-Item $dest | Select-Object Name, Length
+
+      - name: Compila installer Inno Setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$iscc" ]; then
+            echo "ISCC.exe non presente: installo Inno Setup con Chocolatey"
+            choco install innosetup -y --no-progress
+          fi
+          if [ ! -f "$iscc" ]; then
+            echo "::error::ISCC.exe non trovato"
+            exit 1
+          fi
+          version="$(sed -n 's/^version:[[:space:]]*\([^+]*\).*/\1/p' mobile_controller_app/pubspec.yaml | head -n1)"
+          win_host="$(cygpath -w "$PWD/pc_host_app/build/windows/x64/runner/Release")"
+          win_server="$(cygpath -w "$PWD/rendezvous_server/target/release/rendezvous_server.exe")"
+          win_out="$(cygpath -w "$PWD/out-release")"
+          MSYS2_ARG_CONV_EXCL='*' "$iscc" \
+            "/DAppVersion=$version" \
+            "/DHostDir=$win_host" \
+            "/DServerExe=$win_server" \
+            "/DOutDir=$win_out" \
+            "installer/infinityremote.iss"
+
+      - name: Carica pacchetti Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            out-release/*.zip
+            out-release/*.exe
+          if-no-files-found: error
+
+      - name: Salva log Windows
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-release-windows
+          path: |
+            *.log
+            rendezvous_server/*.log
+            pc_host_app/*.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -10,7 +10,7 @@ Regola di questo file: si annota solo cio che e stato eseguito o letto; le voci 
 |---|---|---|
 | 1. Ambiente ripetibile | fatto | vedi sotto |
 | 2. Revoca relay | fatto nei test | vedi sotto; manca prova reale end-to-end |
-| 3. Installazione, firma, versionamento | in corso | 3.1 fatto; 3.2 da fare |
+| 3. Installazione, firma, versionamento | in corso | 3.1 e 3.2 fatti; release ufficiale bloccata (chiave assente) |
 | 4. Consenso e canale protetto | solo progetto | richiede accordo design e revisione indipendente |
 | 5. Video, codec, diagnosi | da fare | |
 | 6. Trasporto, audio, comandi | da fare | |
@@ -120,3 +120,39 @@ Tutti i test Rust verdi. Dopo la revoca nessun dato della vecchia sessione raggi
 - Installazione, aggiornamento, rifiuto delle modifiche, riavvio e disinstallazione su VM pulita.
 - Esecuzione reale di `netsh` con admin, reti Windows classificate come pubbliche, VPN.
 - Apertura reale via UPnP/NAT-PMP su router, rinnovo del lease e rimozione del mapping alla chiusura.
+
+## Fase 3.2 - Firma di release, manifest e workflow
+
+### Modifiche applicate
+- `mobile_controller_app/android/app/build.gradle.kts`: firma di release letta da variabili d'ambiente (`ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) oppure da `android/key.properties`; le variabili vincono sul file. I task `release`, `assemble` e `build` falliscono con `GradleException` se la firma manca o il keystore non esiste; la build debug senza chiave funziona.
+- `mobile_controller_app/android/key.properties.example`: esempio dei campi (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
+- `RELEASE_MANIFEST.json`: schema 1, tag `v1.9.3`, versione 1.9.3+13, 7 artifact in `dist/` con SHA-256 e dimensione, `android_signing.status: "blocked"`, `expected_certificate_sha256: null`, APK corrente in `dist/` dichiarato come debug (SHA-256 `68aed583...`, certificato debug `9c5e9950...`), `compatibility.supported_upgrade_paths`.
+- `scripts/verify-release.py`: controlla manifest, file in `dist/`, hash, dimensione, versione e coerenza della firma; `--check-apk-signature <APK>` verifica che l'APK sia firmato con l'impronta ufficiale del manifest. Fallisce se l'APK corrente e debug/non pubblicabile o se l'impronta ufficiale e nulla.
+- `.github/workflows/release.yml`: trigger `workflow_dispatch` e tag `v*`; job `apk` e `windows` su `windows-latest`; decodifica del secret `ANDROID_KEYSTORE_BASE64` in `$RUNNER_TEMP` e firma da secret; gate `--check-apk-signature` prima dell'upload dell'APK; ZIP portatile con `Compress-Archive`; Inno Setup con `ISCC.exe` (installato con Chocolatey se assente). Nessuna release GitHub automatica.
+- `README.md`: nota su `INSTALL_FAILED_UPDATE_INCOMPATIBLE` e sui dati app; rimosso `--no-pub` dalla build APK con la nota su `GeneratedPluginRegistrant.java`; citato il workflow; nuova sezione "Firma Android e release" (firma da env o `key.properties`, manifest, `verify-release.py`, gate, stato bloccato, workflow, limiti).
+
+### Causa radice e verifica build
+- Causa radice del fallimento dei test `integration_test` in release: `flutter build apk --release --no-pub` non rigenera `GeneratedPluginRegistrant.java`, che restava senza i plugin correnti. Correzione: build release senza `--no-pub` (anche nel workflow). Verificato: dopo la build senza `--no-pub` il registrant e stato rigenerato e non contiene `integration_test`.
+- Release senza chiave: exit 1, `GradleException` sui campi mancanti.
+- Release con chiave temporanea da variabili d'ambiente: exit 0, certificato `CN=InfinityRemote Test Release, O=Test, C=IT`, SHA-256 `88e083bc4863116923da99ffc1b2cc7a3ce22ba0039e45bab3bfed2ec3b6664d`, versione 1.9.3 (13).
+- Release con `android/key.properties` (stessa chiave temporanea, variabili d'ambiente non impostate): exit 0, stesso certificato. `key.properties` rimosso dopo il test.
+- Debug senza chiave: exit 0, certificato `C=US, O=Android, CN=Android Debug`, SHA-256 `9c5e9950bd7e6bb2cfc96d6809f790d073945efe2ca16be2b1d4c38690f9bcfa`.
+
+### Verifica su emulatore (`p2ptest`, Android)
+- APK di prova firmato con chiave temporanea: 1.9.2+12 e 1.9.3+13; APK debug 1.9.3+13.
+- Installazione 1.9.2+12 con chiave temporanea: token generato in `/data/data/com.controlloremoto.mobile_controller_app/files/controller_token.hex`.
+- Aggiornamento con APK debug (chiave diversa): rifiutato con `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, exit 1.
+- Disinstallazione e reinstallazione: il token e cambiato (i dati app vengono cancellati).
+- Aggiornamento 1.9.2+12 -> 1.9.3+13 con la stessa chiave: `Success`, token conservato, app avviata (pid presente), `versionName=1.9.3`, `versionCode=13`.
+- Emulatore fermato dopo i test.
+
+### Verifica di `verify-release.py`
+- Test negativo sul manifest reale: exit 1 (bloccato / APK debug) come previsto.
+- Test positivo con manifest temporaneo e impronta del certificato di test: 70 controlli, 0 falliti, esito VERIFICA SUPERATA, exit 0.
+- `--check-apk-signature`: 4 casi con exit attesi (1, 0, 1, 1).
+
+### Non verificato
+- Workflow `.github/workflows/release.yml` non eseguito su GitHub (serve la chiave ufficiale e i secret).
+- Chiave ufficiale di distribuzione assente: `expected_certificate_sha256` resta `null`, firma ufficiale e release restano bloccate; hash ufficiali da aggiornare dopo la prima build firmata con la chiave ufficiale.
+- Disponibilita di Inno Setup su `windows-latest` non confermata.
+- Prova su dispositivo Android fisico non eseguita.
