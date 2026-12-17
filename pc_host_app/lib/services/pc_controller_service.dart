@@ -60,6 +60,7 @@ class PcControllerService extends ChangeNotifier {
 
   int? targetHostId;
   int? activeConvId;
+  int? _activeSessionId;
   InternetAddress? _peerDirectIp;
   int? _peerDirectPort;
   bool _useRelay = false;
@@ -660,6 +661,7 @@ class PcControllerService extends ChangeNotifier {
     _kcp = null;
     targetHostId = null;
     activeConvId = null;
+    _activeSessionId = null;
     _peerDirectIp = null;
     _peerDirectPort = null;
     _useRelay = false;
@@ -712,6 +714,11 @@ class PcControllerService extends ChangeNotifier {
         case ConnectErrPacket err:
           _connectTimeoutTimer?.cancel();
           statusError = _describeConnectError(err.errorCode);
+          if (err.errorCode == RvProtocol.errUpdateRequired) {
+            addLog(
+              'Dispositivo non aggiornato: aggiorna PC Host e controller all\'ultima versione.',
+            );
+          }
           _resetPendingSession();
           connectionState = myDeviceId != null
               ? PcControllerState.readyOnline
@@ -726,7 +733,10 @@ class PcControllerService extends ChangeNotifier {
           break;
 
         case RelayOpenAckPacket relayAck:
-          if (relayAck.status == 0 && relayAck.peerId == targetHostId) {
+          if (relayAck.status == 0 &&
+              relayAck.sessionId != 0 &&
+              relayAck.sessionId == _activeSessionId &&
+              relayAck.peerId == targetHostId) {
             _useRelay = true;
             if (!isSessionConnected) {
               connectionState = PcControllerState.connectedRelay;
@@ -740,7 +750,9 @@ class PcControllerService extends ChangeNotifier {
           break;
 
         case RelayKcpDataPacket relayData:
-          if (relayData.sourceId == targetHostId) {
+          if (relayData.sessionId != 0 &&
+              relayData.sessionId == _activeSessionId &&
+              relayData.sourceId == targetHostId) {
             _useRelay = true;
             if (connectionState == PcControllerState.punching ||
                 connectionState == PcControllerState.connecting) {
@@ -753,7 +765,10 @@ class PcControllerService extends ChangeNotifier {
           break;
 
         case DisconnectNotifyPacket disc:
-          if (disc.sourceId == targetHostId && isSessionConnected) {
+          if (disc.sessionId != 0 &&
+              disc.sessionId == _activeSessionId &&
+              disc.sourceId == targetHostId &&
+              isSessionConnected) {
             addLog(
               'Il dispositivo ${RvProtocol.formatDeviceId(disc.sourceId)} ha chiuso la sessione.',
             );
@@ -808,6 +823,8 @@ class PcControllerService extends ChangeNotifier {
         return 'Sessione non autorizzata: rieffettua la registrazione.';
       case 4:
         return 'Impossibile connettersi al proprio stesso ID.';
+      case 5:
+        return 'Dispositivo o app non aggiornati: aggiorna PC Host e controller all\'ultima versione.';
       default:
         return 'Errore di connessione (codice $code).';
     }
@@ -833,11 +850,14 @@ class PcControllerService extends ChangeNotifier {
     return mine[0] == other[0] && mine[1] == other[1] && mine[2] == other[2];
   }
 
-  void _startRelayRetry(int convId) {
+  void _startRelayRetry(int convId, int sessionId) {
     _relayTimer?.cancel();
     addLog('NAT simmetrico: attivazione fallback KCP Relay...');
     _relayTimer = Timer.periodic(const Duration(milliseconds: 300), (timer) {
-      if (_udpSocket == null || activeConvId != convId || isSessionConnected) {
+      if (_udpSocket == null ||
+          activeConvId != convId ||
+          _activeSessionId != sessionId ||
+          isSessionConnected) {
         timer.cancel();
         _relayTimer = null;
         return;
@@ -852,6 +872,7 @@ class PcControllerService extends ChangeNotifier {
           sourceId: myDeviceId!,
           targetId: targetHostId!,
           convId: convId,
+          sessionId: sessionId,
         );
         _sendQueue?.send(req, _resolvedServerIp!, serverPort);
       } catch (e) {
@@ -861,14 +882,27 @@ class PcControllerService extends ChangeNotifier {
   }
 
   void _onPunchInit(PunchInitPacket punch) {
+    // PC Host v0x01: nessuna identita' di sessione. Il server gli risponde
+    // con UpdateRequired; qui non si apre nulla senza sessionId.
+    if (punch.sessionId == 0) {
+      addLog(
+        'PC Host non aggiornato (protocollo v0x01): aggiorna l\'app PC Host.',
+      );
+      return;
+    }
     // PUNCH duplicato per la sessione già in corso: non azzerare KCP e stato,
     // altrimenti il video si apre e si chiude in continuazione.
     if (punch.convId == activeConvId &&
         punch.peerId == targetHostId &&
+        punch.sessionId == _activeSessionId &&
         _kcp != null &&
         (connectionState == PcControllerState.punching ||
             isSessionConnected)) {
       return;
+    }
+    // Nuova sessione diversa da quella attiva: chiudere prima la precedente.
+    if (_activeSessionId != null && _activeSessionId != punch.sessionId) {
+      _closeSession(notifyRemote: false, keepLogs: true);
     }
     _punchTimer?.cancel();
     _punchTimer = null;
@@ -876,11 +910,12 @@ class PcControllerService extends ChangeNotifier {
     _relayTimer = null;
     targetHostId = punch.peerId;
     activeConvId = punch.convId;
+    _activeSessionId = punch.sessionId;
     _useRelay = false;
     _sessionStarted = false;
     connectionState = PcControllerState.punching;
     addLog(
-      'PunchInit ricevuto da ${RvProtocol.formatDeviceId(punch.peerId)} (ConvID=${punch.convId})',
+      'PunchInit ricevuto da ${RvProtocol.formatDeviceId(punch.peerId)} (ConvID=${punch.convId} | SessionId=${punch.sessionId})',
     );
 
     _kcp?.dispose();
@@ -925,7 +960,9 @@ class PcControllerService extends ChangeNotifier {
     int attempts = 0;
     _punchTimer = Timer.periodic(const Duration(milliseconds: 110), (timer) {
       attempts++;
-      if (_udpSocket == null || activeConvId != punch.convId) {
+      if (_udpSocket == null ||
+          activeConvId != punch.convId ||
+          _activeSessionId != punch.sessionId) {
         timer.cancel();
         return;
       }
@@ -946,7 +983,7 @@ class PcControllerService extends ChangeNotifier {
       }
       if (attempts >= relayAfterAttempts) {
         timer.cancel();
-        _startRelayRetry(punch.convId);
+        _startRelayRetry(punch.convId, punch.sessionId);
       }
     });
     notifyListeners();
@@ -959,10 +996,13 @@ class PcControllerService extends ChangeNotifier {
     } else if (_useRelay &&
         myDeviceId != null &&
         targetHostId != null &&
+        _activeSessionId != null &&
+        _activeSessionId != 0 &&
         _resolvedServerIp != null) {
       final wrapped = RvProtocol.encodeRelayKcpData(
         sourceId: myDeviceId!,
         targetId: targetHostId!,
+        sessionId: _activeSessionId!,
         kcpFrame: datagram,
       );
       _sendQueue?.send(wrapped, _resolvedServerIp!, serverPort);
@@ -1266,6 +1306,18 @@ class PcControllerService extends ChangeNotifier {
   }
 
   void _closeSession({required bool notifyRemote, bool keepLogs = false}) {
+    // Chiusura unica e idempotente: se non c'e' una sessione aperta non si
+    // invia nulla, non si ferma nulla e non si tocca lo stato.
+    final hadSession = targetHostId != null ||
+        activeConvId != null ||
+        _activeSessionId != null ||
+        _kcp != null ||
+        connectionState == PcControllerState.connecting ||
+        connectionState == PcControllerState.punching ||
+        connectionState == PcControllerState.connectedP2pLan ||
+        connectionState == PcControllerState.connectedP2pWan ||
+        connectionState == PcControllerState.connectedRelay;
+    if (!hadSession) return;
     _connectTimeoutTimer?.cancel();
     _connectTimeoutTimer = null;
     _punchTimer?.cancel();
@@ -1278,11 +1330,14 @@ class PcControllerService extends ChangeNotifier {
     if (notifyRemote &&
         myDeviceId != null &&
         targetHostId != null &&
+        _activeSessionId != null &&
+        _activeSessionId != 0 &&
         _udpSocket != null &&
         _resolvedServerIp != null) {
       final disc = RvProtocol.encodeDisconnectNotify(
         sourceId: myDeviceId!,
         targetId: targetHostId!,
+        sessionId: _activeSessionId!,
       );
       _sendQueue?.send(disc, _resolvedServerIp!, serverPort);
     }
@@ -1295,6 +1350,7 @@ class PcControllerService extends ChangeNotifier {
     }
     targetHostId = null;
     activeConvId = null;
+    _activeSessionId = null;
     _peerDirectIp = null;
     _peerDirectPort = null;
     _useRelay = false;

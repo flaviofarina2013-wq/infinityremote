@@ -2,8 +2,11 @@ mod protocol;
 mod registry;
 mod upnp;
 
-use protocol::{encode_packet, format_device_id, parse_packet, Packet, PunchRole, MAX_PACKET_SIZE};
-use registry::PeerRegistry;
+use protocol::{
+    encode_packet, encode_packet_version, format_device_id, parse_packet_versioned, Packet,
+    PunchRole, LEGACY_PROTOCOL_VERSION, MAX_PACKET_SIZE, PROTOCOL_VERSION,
+};
+use registry::{CloseOutcome, PeerRegistry, RelayCheck};
 use std::env;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -165,6 +168,20 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+fn send_back(
+    socket: &UdpSocket,
+    stats: &mut Telemetry,
+    tx_buf: &mut Vec<u8>,
+    pkt: &Packet<'_>,
+    version: u8,
+    dst: SocketAddr,
+) {
+    encode_packet_version(pkt, version, tx_buf);
+    if socket.send_to(tx_buf, dst).is_ok() {
+        stats.tx_packets += 1;
+    }
+}
+
 fn handle_datagram(
     buf: &[u8],
     src_addr: SocketAddr,
@@ -176,7 +193,7 @@ fn handle_datagram(
 ) {
     stats.rx_packets += 1;
 
-    let pkt = match parse_packet(buf) {
+    let (pkt, incoming_version) = match parse_packet_versioned(buf) {
         Ok(p) => p,
         Err(_) => {
             stats.dropped_packets += 1;
@@ -202,17 +219,18 @@ fn handle_datagram(
                         if is_new { "NUOVO ID" } else { "RICONNESSO" }
                     );
 
-                    encode_packet(
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
                         &Packet::RegisterAck {
                             assigned_id,
                             public_addr,
                             status: 0,
                         },
-                        tx_buf,
+                        incoming_version,
+                        src_addr,
                     );
-                    if socket.send_to(tx_buf, src_addr).is_ok() {
-                        stats.tx_packets += 1;
-                    }
                     // Se arriva un client dall'IP pubblico significa che il port
                     // forwarding sul router funziona: lo segnaliamo una volta.
                     if !stats.wan_seen && !is_private_ipv4(src_addr.ip()) {
@@ -226,17 +244,18 @@ fn handle_datagram(
                 }
                 Err(err_status) => {
                     stats.dropped_packets += 1;
-                    encode_packet(
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
                         &Packet::RegisterAck {
                             assigned_id: 0,
                             public_addr: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
                             status: err_status,
                         },
-                        tx_buf,
+                        incoming_version,
+                        src_addr,
                     );
-                    if socket.send_to(tx_buf, src_addr).is_ok() {
-                        stats.tx_packets += 1;
-                    }
                 }
             }
         }
@@ -247,16 +266,17 @@ fn handle_datagram(
         } => {
             if registry.heartbeat(device_id, src_addr) {
                 let online_peers = registry.online_count() as u32;
-                encode_packet(
+                send_back(
+                    socket,
+                    stats,
+                    tx_buf,
                     &Packet::HeartbeatPong {
                         timestamp_ms,
                         online_peers,
                     },
-                    tx_buf,
+                    incoming_version,
+                    src_addr,
                 );
-                if socket.send_to(tx_buf, src_addr).is_ok() {
-                    stats.tx_packets += 1;
-                }
             } else {
                 stats.dropped_packets += 1;
             }
@@ -268,14 +288,38 @@ fn handle_datagram(
             token,
             pass_hash,
         } => {
+            if incoming_version == LEGACY_PROTOCOL_VERSION {
+                // Client non aggiornato: nessuna sessione creata, risposta esplicita.
+                stats.dropped_packets += 1;
+                println!(
+                    "[UPDATE_REQUIRED] {} -> {} da {}: client con protocollo v0x{:02X} non aggiornato",
+                    format_device_id(source_id),
+                    format_device_id(target_id),
+                    src_addr,
+                    incoming_version
+                );
+                send_back(
+                    socket,
+                    stats,
+                    tx_buf,
+                    &Packet::ConnectErr {
+                        target_id,
+                        err_code: protocol::ConnectErrCode::UpdateRequired,
+                    },
+                    incoming_version,
+                    src_addr,
+                );
+                return;
+            }
             stats.punch_requests += 1;
             match registry.initiate_connection(source_id, target_id, token, pass_hash, src_addr) {
                 Ok(pair) => {
                     println!(
-                        "[PUNCH] {} -> {} | ConvID={} | Pub: {} <-> {} | LAN: {} <-> {}",
+                        "[PUNCH] {} -> {} | ConvID={} | SessionID={} | Pub: {} <-> {} | LAN: {} <-> {}",
                         format_device_id(pair.source_id),
                         format_device_id(pair.target_id),
                         pair.conv_id,
+                        pair.session_id,
                         pair.source_public,
                         pair.target_public,
                         pair.source_lan,
@@ -289,6 +333,7 @@ fn handle_datagram(
                             peer_public: pair.source_public,
                             peer_lan: pair.source_lan,
                             conv_id: pair.conv_id,
+                            session_id: pair.session_id,
                             role: PunchRole::Host,
                         },
                         tx_buf,
@@ -304,6 +349,7 @@ fn handle_datagram(
                             peer_public: pair.target_public,
                             peer_lan: pair.target_lan,
                             conv_id: pair.conv_id,
+                            session_id: pair.session_id,
                             role: PunchRole::Client,
                         },
                         tx_buf,
@@ -319,16 +365,17 @@ fn handle_datagram(
                         format_device_id(target_id),
                         err_code
                     );
-                    encode_packet(
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
                         &Packet::ConnectErr {
                             target_id,
                             err_code,
                         },
-                        tx_buf,
+                        incoming_version,
+                        src_addr,
                     );
-                    if socket.send_to(tx_buf, src_addr).is_ok() {
-                        stats.tx_packets += 1;
-                    }
                 }
             }
         }
@@ -337,86 +384,127 @@ fn handle_datagram(
             source_id,
             target_id,
             conv_id,
+            session_id,
         } => {
-            if let Some(target_sock) = registry.authorize_relay(source_id, target_id, src_addr) {
-                println!(
-                    "[RELAY_FALLBACK] Attivato ponte UDP/KCP: {} <-> {} (ConvID={})",
-                    format_device_id(source_id),
-                    format_device_id(target_id),
-                    conv_id
-                );
-                encode_packet(
-                    &Packet::RelayOpenAck {
-                        peer_id: target_id,
-                        conv_id,
-                        status: 0,
-                    },
-                    tx_buf,
-                );
-                if socket.send_to(tx_buf, src_addr).is_ok() {
-                    stats.tx_packets += 1;
+            match registry.verify_relay_open(source_id, target_id, conv_id, session_id, src_addr) {
+                RelayCheck::Authorized {
+                    target_sock,
+                    conv_id: conv,
+                    session_id: sid,
+                } => {
+                    println!(
+                        "[RELAY_FALLBACK] Attivato ponte UDP/KCP: {} <-> {} (ConvID={} SessionID={})",
+                        format_device_id(source_id),
+                        format_device_id(target_id),
+                        conv,
+                        sid
+                    );
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
+                        &Packet::RelayOpenAck {
+                            peer_id: target_id,
+                            conv_id: conv,
+                            session_id: sid,
+                            status: 0,
+                        },
+                        incoming_version,
+                        src_addr,
+                    );
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
+                        &Packet::RelayOpenAck {
+                            peer_id: source_id,
+                            conv_id: conv,
+                            session_id: sid,
+                            status: 0,
+                        },
+                        PROTOCOL_VERSION,
+                        target_sock,
+                    );
                 }
-                encode_packet(
-                    &Packet::RelayOpenAck {
-                        peer_id: source_id,
+                RelayCheck::Rejected => {
+                    stats.dropped_packets += 1;
+                    println!(
+                        "[RELAY_REJECT] {} -> {} (ConvID={} SessionID={}) da {}: sessione non valida o peer non attivo",
+                        format_device_id(source_id),
+                        format_device_id(target_id),
                         conv_id,
-                        status: 0,
-                    },
-                    tx_buf,
-                );
-                if socket.send_to(tx_buf, target_sock).is_ok() {
-                    stats.tx_packets += 1;
+                        session_id,
+                        src_addr
+                    );
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
+                        &Packet::RelayOpenAck {
+                            peer_id: target_id,
+                            conv_id,
+                            session_id,
+                            status: 1,
+                        },
+                        incoming_version,
+                        src_addr,
+                    );
                 }
-            } else {
-                stats.dropped_packets += 1;
-                println!(
-                    "[RELAY_REJECT] {} -> {} (ConvID={}) da {}: peer offline o sorgente non registrato",
-                    format_device_id(source_id),
-                    format_device_id(target_id),
-                    conv_id,
-                    src_addr
-                );
+                RelayCheck::AlreadyClosed => {}
             }
         }
 
         Packet::RelayKcpData {
             source_id,
             target_id,
+            session_id,
             kcp_frame,
-        } => {
-            if let Some(target_sock) = registry.authorize_relay(source_id, target_id, src_addr) {
+        } => match registry.verify_relay_data(source_id, target_id, session_id, src_addr) {
+            RelayCheck::Authorized { target_sock, .. } => {
                 if socket.send_to(buf, target_sock).is_ok() {
                     stats.tx_packets += 1;
                     stats.relayed_kcp_packets += 1;
                     stats.relayed_kcp_bytes += kcp_frame.len() as u64;
                 }
-            } else {
+            }
+            RelayCheck::Rejected => {
                 stats.dropped_packets += 1;
             }
-        }
+            RelayCheck::AlreadyClosed => {}
+        },
 
         Packet::DisconnectNotify {
             source_id,
             target_id,
-        } => {
-            if let Some(target_sock) = registry.disconnect_pair(source_id, target_id) {
+            session_id,
+        } => match registry.close_session(session_id, source_id, target_id, src_addr) {
+            CloseOutcome::Closed { target_sock } => {
                 println!(
-                    "[DISCONNECT] {} X {}",
+                    "[DISCONNECT] {} X {} (SessionID={})",
                     format_device_id(source_id),
-                    format_device_id(target_id)
+                    format_device_id(target_id),
+                    session_id
                 );
-                encode_packet(
-                    &Packet::DisconnectNotify {
-                        source_id,
-                        target_id,
-                    },
-                    tx_buf,
-                );
-                if socket.send_to(tx_buf, target_sock).is_ok() {
-                    stats.tx_packets += 1;
+                if let Some(target_sock) = target_sock {
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
+                        &Packet::DisconnectNotify {
+                            source_id,
+                            target_id,
+                            session_id,
+                        },
+                        PROTOCOL_VERSION,
+                        target_sock,
+                    );
                 }
             }
-        }
+            CloseOutcome::Rejected => {
+                stats.dropped_packets += 1;
+            }
+            CloseOutcome::AlreadyClosed => {}
+        },
 
         Packet::DiscoverReq => {
             encode_packet(&Packet::DiscoverAck { server_port }, tx_buf);
@@ -498,12 +586,12 @@ fn main() {
     let mut registry = PeerRegistry::new(Some(cfg.db_path.clone()));
 
     println!("=================================================================");
-    println!("  RENDEZ-VOUS SERVER KCP/UDP v1.1.0 - INFINITYREMOTE");
+    println!("  RENDEZ-VOUS SERVER KCP/UDP v2.0.0 - INFINITYREMOTE");
     println!("=================================================================");
     println!("  Ascolto UDP      : {}", bind_addr);
     println!("  Database ID      : {}", cfg.db_path.display());
     println!("  ID salvati       : {}", registry.total_registered_ids());
-    println!("  Protocollo       : RV v1 (Hole Punching + KCP Relay VP9/AV1)");
+    println!("  Protocollo       : RV v2 (Hole Punching + KCP Relay VP9/AV1)");
     println!(
         "  Port forwarding  : {}",
         match (&mapping, cfg.auto_port_forward) {
@@ -605,7 +693,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{ConnectErrCode, DeviceType};
+    use crate::protocol::{parse_packet, ConnectErrCode, DeviceType};
 
     #[test]
     fn test_conv_id_never_collides_with_magic() {
@@ -817,17 +905,19 @@ mod tests {
         let (len_p, _) = phone_ctrl.recv_from(&mut rx_phone).unwrap();
         let phone_punch = parse_packet(&rx_phone[..len_p]).unwrap();
 
-        let (conv_h, conv_p) = match (host_punch, phone_punch) {
+        let (conv_h, conv_p, sess_h, sess_p) = match (host_punch, phone_punch) {
             (
                 Packet::PunchInit {
                     peer_id: p1,
                     conv_id: c1,
+                    session_id: s1,
                     role: r1,
                     ..
                 },
                 Packet::PunchInit {
                     peer_id: p2,
                     conv_id: c2,
+                    session_id: s2,
                     role: r2,
                     ..
                 },
@@ -836,11 +926,66 @@ mod tests {
                 assert_eq!(p2, host_id);
                 assert_eq!(r1, PunchRole::Host);
                 assert_eq!(r2, PunchRole::Client);
-                (c1, c2)
+                (c1, c2, s1, s2)
             }
             other => panic!("PunchInit non validi: {:?}", other),
         };
+        let conv_id = conv_h;
         assert_eq!(conv_h, conv_p);
+        assert_eq!(sess_h, sess_p);
+        assert_ne!(sess_h, 0);
+        let session_id = sess_h;
+
+        // Un socket che non deve ricevere nulla (timeout breve, poi ripristinato).
+        let expect_nothing = |sock: &UdpSocket| {
+            sock.set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
+            let mut tmp = [0u8; 64];
+            assert!(sock.recv_from(&mut tmp).is_err(), "pacchetto inatteso");
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        };
+
+        // RelayOpenReq valido -> RelayOpenAck status 0 a entrambi i peer
+        encode_packet(
+            &Packet::RelayOpenReq {
+                source_id: phone_id,
+                target_id: host_id,
+                conv_id,
+                session_id,
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
+        let (len_r, _) = phone_ctrl.recv_from(&mut rx_phone).unwrap();
+        assert_eq!(
+            parse_packet(&rx_phone[..len_r]).unwrap(),
+            Packet::RelayOpenAck {
+                peer_id: host_id,
+                conv_id,
+                session_id,
+                status: 0,
+            }
+        );
+        let (len_r, _) = pc_host.recv_from(&mut rx_host).unwrap();
+        assert_eq!(
+            parse_packet(&rx_host[..len_r]).unwrap(),
+            Packet::RelayOpenAck {
+                peer_id: phone_id,
+                conv_id,
+                session_id,
+                status: 0,
+            }
+        );
 
         // Relay frame KCP simulato (VP9/AV1) dal PC Host al Telefono
         let fake_kcp_vp9_chunk = b"KCP_HEADER_VP9_KEYFRAME_PAYLOAD_12345";
@@ -848,6 +993,7 @@ mod tests {
             &Packet::RelayKcpData {
                 source_id: host_id,
                 target_id: phone_id,
+                session_id,
                 kcp_frame: fake_kcp_vp9_chunk,
             },
             &mut pkt_buf,
@@ -869,20 +1015,23 @@ mod tests {
             Packet::RelayKcpData {
                 source_id,
                 target_id,
+                session_id: sid,
                 kcp_frame,
             } => {
                 assert_eq!(source_id, host_id);
                 assert_eq!(target_id, phone_id);
+                assert_eq!(sid, session_id);
                 assert_eq!(kcp_frame, fake_kcp_vp9_chunk);
             }
             other => panic!("Atteso RelayKcpData, ricevuto {:?}", other),
         }
 
-        // Disconnessione -> inoltra DisconnectNotify e revoca il relay
+        // Disconnessione -> inoltra DisconnectNotify e revoca la sessione
         encode_packet(
             &Packet::DisconnectNotify {
                 source_id: phone_id,
                 target_id: host_id,
+                session_id,
             },
             &mut pkt_buf,
         );
@@ -904,21 +1053,28 @@ mod tests {
             Packet::DisconnectNotify {
                 source_id: phone_id,
                 target_id: host_id,
+                session_id,
             }
         );
 
-        // Tentativo di relay dopo DisconnectNotify deve essere scartato
+        // Dati della vecchia sessione dopo la chiusura:
+        // nessun inoltro, scartati e contabilizzati una sola volta;
+        // contatori di pacchetti e byte inoltrati invariati.
+        let tx_before = stats.tx_packets;
+        let drops_before = stats.dropped_packets;
+        let relayed_pkts_before = stats.relayed_kcp_packets;
+        let relayed_bytes_before = stats.relayed_kcp_bytes;
         encode_packet(
             &Packet::RelayKcpData {
                 source_id: host_id,
                 target_id: phone_id,
+                session_id,
                 kcp_frame: fake_kcp_vp9_chunk,
             },
             &mut pkt_buf,
         );
         pc_host.send_to(&pkt_buf, server_addr).unwrap();
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        let drops_before = stats.dropped_packets;
         handle_datagram(
             &rx_srv[..len],
             src,
@@ -928,6 +1084,283 @@ mod tests {
             &mut stats,
             21116,
         );
+        expect_nothing(&phone_ctrl);
         assert_eq!(stats.dropped_packets, drops_before + 1);
+        assert_eq!(stats.tx_packets, tx_before);
+        assert_eq!(stats.relayed_kcp_packets, relayed_pkts_before);
+        assert_eq!(stats.relayed_kcp_bytes, relayed_bytes_before);
+        let drops_after_stale = stats.dropped_packets;
+
+        // Disconnessione duplicata: nessun inoltro, nessun drop.
+        encode_packet(
+            &Packet::DisconnectNotify {
+                source_id: phone_id,
+                target_id: host_id,
+                session_id,
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
+        expect_nothing(&pc_host);
+        assert_eq!(stats.dropped_packets, drops_after_stale);
+        assert_eq!(stats.tx_packets, tx_before);
+
+        // Nuova connessione tra gli stessi peer -> nuova sessione
+        encode_packet(
+            &Packet::ConnectReq {
+                source_id: phone_id,
+                target_id: host_id,
+                token: phone_token,
+                pass_hash: host_pass,
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
+        let (len_h, _) = pc_host.recv_from(&mut rx_host).unwrap();
+        let (len_p, _) = phone_ctrl.recv_from(&mut rx_phone).unwrap();
+        let new_session = match (
+            parse_packet(&rx_host[..len_h]).unwrap(),
+            parse_packet(&rx_phone[..len_p]).unwrap(),
+        ) {
+            (
+                Packet::PunchInit { session_id: s1, .. },
+                Packet::PunchInit { session_id: s2, .. },
+            ) => {
+                assert_eq!(s1, s2);
+                assert_ne!(s1, 0);
+                assert_ne!(s1, session_id);
+                s1
+            }
+            other => panic!("PunchInit non validi: {:?}", other),
+        };
+
+        // Vecchia sessione chiusa (tombstone): dati e apertura relay scartati e contati.
+        let drops_before = stats.dropped_packets;
+        encode_packet(
+            &Packet::RelayKcpData {
+                source_id: host_id,
+                target_id: phone_id,
+                session_id,
+                kcp_frame: fake_kcp_vp9_chunk,
+            },
+            &mut pkt_buf,
+        );
+        pc_host.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
+        expect_nothing(&phone_ctrl);
+        assert_eq!(stats.dropped_packets, drops_before + 1);
+
+        encode_packet(
+            &Packet::RelayOpenReq {
+                source_id: phone_id,
+                target_id: host_id,
+                conv_id,
+                session_id,
+            },
+            &mut pkt_buf,
+        );
+        phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
+        let (len_r, _) = phone_ctrl.recv_from(&mut rx_phone).unwrap();
+        assert_eq!(
+            parse_packet(&rx_phone[..len_r]).unwrap(),
+            Packet::RelayOpenAck {
+                peer_id: host_id,
+                conv_id,
+                session_id,
+                status: 1,
+            }
+        );
+        expect_nothing(&pc_host);
+        assert_eq!(stats.dropped_packets, drops_before + 2);
+
+        // La nuova sessione funziona.
+        encode_packet(
+            &Packet::RelayKcpData {
+                source_id: host_id,
+                target_id: phone_id,
+                session_id: new_session,
+                kcp_frame: fake_kcp_vp9_chunk,
+            },
+            &mut pkt_buf,
+        );
+        pc_host.send_to(&pkt_buf, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
+        let (len_r, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
+        match parse_packet(&rx_cli[..len_r]).unwrap() {
+            Packet::RelayKcpData {
+                source_id,
+                target_id,
+                session_id: sid,
+                kcp_frame,
+            } => {
+                assert_eq!(source_id, host_id);
+                assert_eq!(target_id, phone_id);
+                assert_eq!(sid, new_session);
+                assert_eq!(kcp_frame, fake_kcp_vp9_chunk);
+            }
+            other => panic!("Atteso RelayKcpData, ricevuto {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_legacy_connect_requires_update() {
+        let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server_addr = server_sock.local_addr().unwrap();
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let phone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        phone
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        let mut registry = PeerRegistry::new(None);
+        let mut rx_srv = [0u8; MAX_PACKET_SIZE];
+        let mut pgkt = Vec::new();
+        let mut stats = Telemetry::default();
+        let mut rx = [0u8; MAX_PACKET_SIZE];
+
+        let host_token = [0xAAu8; 16];
+        let host_pass = [0x11u8; 32];
+        encode_packet(
+            &Packet::RegisterReq {
+                token: host_token,
+                device_type: DeviceType::PcHost,
+                lan_addr: SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 50), 45000),
+                pass_hash: host_pass,
+            },
+            &mut pgkt,
+        );
+        host.send_to(&pgkt, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut pgkt,
+            &mut stats,
+            21116,
+        );
+        let (len, _) = host.recv_from(&mut rx).unwrap();
+        let host_id = match parse_packet(&rx[..len]).unwrap() {
+            Packet::RegisterAck { assigned_id, .. } => assigned_id,
+            other => panic!("Atteso RegisterAck, ricevuto {:?}", other),
+        };
+
+        let phone_token = [0xBBu8; 16];
+        encode_packet(
+            &Packet::RegisterReq {
+                token: phone_token,
+                device_type: DeviceType::MobileController,
+                lan_addr: SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 88), 51000),
+                pass_hash: [0u8; 32],
+            },
+            &mut pgkt,
+        );
+        phone.send_to(&pgkt, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut pgkt,
+            &mut stats,
+            21116,
+        );
+        let (len, _) = phone.recv_from(&mut rx).unwrap();
+        let phone_id = match parse_packet(&rx[..len]).unwrap() {
+            Packet::RegisterAck { assigned_id, .. } => assigned_id,
+            other => panic!("Atteso RegisterAck, ricevuto {:?}", other),
+        };
+
+        // ConnectReq v0x01: nessuna sessione creata, risposta UpdateRequired v0x01.
+        encode_packet_version(
+            &Packet::ConnectReq {
+                source_id: phone_id,
+                target_id: host_id,
+                token: phone_token,
+                pass_hash: host_pass,
+            },
+            LEGACY_PROTOCOL_VERSION,
+            &mut pgkt,
+        );
+        phone.send_to(&pgkt, server_addr).unwrap();
+        let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut pgkt,
+            &mut stats,
+            21116,
+        );
+        let (len, _) = phone.recv_from(&mut rx).unwrap();
+        let (resp, ver) = parse_packet_versioned(&rx[..len]).unwrap();
+        assert_eq!(ver, LEGACY_PROTOCOL_VERSION);
+        assert_eq!(
+            resp,
+            Packet::ConnectErr {
+                target_id: host_id,
+                err_code: ConnectErrCode::UpdateRequired,
+            }
+        );
+        assert_eq!(stats.punch_requests, 0);
+        assert_eq!(stats.dropped_packets, 1);
+
+        // Il PC Host non riceve nulla.
+        host.set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        let mut tmp = [0u8; 64];
+        assert!(host.recv_from(&mut tmp).is_err(), "PunchInit inatteso");
     }
 }

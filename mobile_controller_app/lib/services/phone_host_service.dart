@@ -59,6 +59,7 @@ class PhoneHostService extends ChangeNotifier {
   String? statusError;
   int? remotePeerId;
   int? activeConvId;
+  int? _activeSessionId;
   InternetAddress? _peerDirectIp;
   int? _peerDirectPort;
   bool _useRelay = false;
@@ -393,6 +394,8 @@ class PhoneHostService extends ChangeNotifier {
           // Solo durante l'aggancio: un ack tardivo non deve spostare sul
           // relay una sessione P2P già attiva.
           if (relayAck.status == 0 &&
+              relayAck.sessionId != 0 &&
+              relayAck.sessionId == _activeSessionId &&
               relayAck.peerId == remotePeerId &&
               state == PhoneHostState.punching) {
             _useRelay = true;
@@ -406,7 +409,9 @@ class PhoneHostService extends ChangeNotifier {
           break;
 
         case RelayKcpDataPacket relayData:
-          if (relayData.sourceId == remotePeerId) {
+          if (relayData.sessionId != 0 &&
+              relayData.sessionId == _activeSessionId &&
+              relayData.sourceId == remotePeerId) {
             _lastPeerKcpAt = DateTime.now();
             _useRelay = true;
             if (state == PhoneHostState.punching) {
@@ -421,7 +426,9 @@ class PhoneHostService extends ChangeNotifier {
         case DisconnectNotifyPacket disc:
           // Un notify rimasto in volo da una sessione precedente non deve
           // chiudere l'aggancio in corso.
-          if (disc.sourceId == remotePeerId &&
+          if (disc.sessionId != 0 &&
+              disc.sessionId == _activeSessionId &&
+              disc.sourceId == remotePeerId &&
               _kcp != null &&
               state != PhoneHostState.punching) {
             addLog(
@@ -478,17 +485,33 @@ class PhoneHostService extends ChangeNotifier {
   }
 
   void _onPunchInit(PunchInitPacket punch) {
+    // Controller v0x01: nessuna identita' di sessione. Il server gli risponde
+    // con UpdateRequired; qui non si apre nulla senza sessionId.
+    if (punch.sessionId == 0) {
+      addLog(
+        'Controller non aggiornato (protocollo v0x01): aggiorna l\'app controller.',
+      );
+      return;
+    }
     // PUNCH ripetuto per la stessa sessione: non chiudere e ricreare il
     // tunnel, altrimenti il video si apre e si chiude in continuazione.
     if (punch.convId == activeConvId &&
         punch.peerId == remotePeerId &&
+        punch.sessionId == _activeSessionId &&
         _kcp != null &&
         state != PhoneHostState.offline) {
       return;
     }
-    if (_kcp != null) _closePeerSession(notifyRemote: false);
+    // Nuova sessione diversa da quella attiva: chiudere prima la precedente
+    // senza inviare notifiche al controller.
+    if (_activeSessionId != null && _activeSessionId != punch.sessionId) {
+      _closePeerSession(notifyRemote: false);
+    } else if (_kcp != null) {
+      _closePeerSession(notifyRemote: false);
+    }
     remotePeerId = punch.peerId;
     activeConvId = punch.convId;
+    _activeSessionId = punch.sessionId;
     _useRelay = false;
     _sessionEstablished = false;
     _dropUntilKeyframe = false;
@@ -500,7 +523,7 @@ class PhoneHostService extends ChangeNotifier {
     _lastRtxCount = 0;
     state = PhoneHostState.punching;
     addLog(
-      'Richiesta connessione da ${RvProtocol.formatDeviceId(punch.peerId)} | ConvID=${punch.convId}',
+      'Richiesta connessione da ${RvProtocol.formatDeviceId(punch.peerId)} | ConvID=${punch.convId} | SessionId=${punch.sessionId}',
     );
 
     _kcp = HostKcpSession(
@@ -537,7 +560,9 @@ class PhoneHostService extends ChangeNotifier {
     _punchTimer?.cancel();
     _punchTimer = Timer.periodic(const Duration(milliseconds: 120), (timer) {
       attempts++;
-      if (_udpSocket == null || activeConvId != punch.convId) {
+      if (_udpSocket == null ||
+          activeConvId != punch.convId ||
+          _activeSessionId != punch.sessionId) {
         timer.cancel();
         return;
       }
@@ -566,6 +591,7 @@ class PhoneHostService extends ChangeNotifier {
             sourceId: myDeviceId!,
             targetId: remotePeerId!,
             convId: punch.convId,
+            sessionId: punch.sessionId,
           );
           _sendQueue?.send(req, _resolvedServerIp!, serverPort);
         }
@@ -634,10 +660,13 @@ class PhoneHostService extends ChangeNotifier {
     } else if (_useRelay &&
         myDeviceId != null &&
         remotePeerId != null &&
+        _activeSessionId != null &&
+        _activeSessionId != 0 &&
         _resolvedServerIp != null) {
       final wrapped = RvProtocol.encodeRelayKcpData(
         sourceId: myDeviceId!,
         targetId: remotePeerId!,
+        sessionId: _activeSessionId!,
         kcpFrame: datagram,
       );
       _sendQueue?.send(wrapped, _resolvedServerIp!, serverPort);
@@ -984,17 +1013,31 @@ class PhoneHostService extends ChangeNotifier {
   }
 
   void _closePeerSession({required bool notifyRemote}) {
+    // Chiusura unica e idempotente: se non c'e' una sessione aperta non si
+    // invia nulla, non si ferma nulla e non si tocca lo stato.
+    final hadSession = remotePeerId != null ||
+        activeConvId != null ||
+        _activeSessionId != null ||
+        _kcp != null ||
+        state == PhoneHostState.punching ||
+        state == PhoneHostState.connectedP2pLan ||
+        state == PhoneHostState.connectedP2pWan ||
+        state == PhoneHostState.connectedRelay;
+    if (!hadSession) return;
     _punchTimer?.cancel();
     _punchTimer = null;
     unawaited(_bridge.setStreaming(false));
     if (notifyRemote &&
         myDeviceId != null &&
         remotePeerId != null &&
+        _activeSessionId != null &&
+        _activeSessionId != 0 &&
         _udpSocket != null &&
         _resolvedServerIp != null) {
       final disc = RvProtocol.encodeDisconnectNotify(
         sourceId: myDeviceId!,
         targetId: remotePeerId!,
+        sessionId: _activeSessionId!,
       );
       _sendQueue?.send(disc, _resolvedServerIp!, serverPort);
     }
@@ -1007,6 +1050,7 @@ class PhoneHostService extends ChangeNotifier {
     _keyframeBudgetUntil = DateTime.fromMillisecondsSinceEpoch(0);
     remotePeerId = null;
     activeConvId = null;
+    _activeSessionId = null;
     _peerDirectIp = null;
     _peerDirectPort = null;
     _useRelay = false;

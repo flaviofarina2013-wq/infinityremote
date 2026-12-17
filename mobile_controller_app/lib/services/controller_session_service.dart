@@ -60,6 +60,7 @@ class ControllerSessionService extends ChangeNotifier {
 
   int? targetHostId;
   int? activeConvId;
+  int? _activeSessionId;
   InternetAddress? _peerDirectIp;
   int? _peerDirectPort;
   bool _useRelay = false;
@@ -672,6 +673,7 @@ class ControllerSessionService extends ChangeNotifier {
     _kcp = null;
     targetHostId = null;
     activeConvId = null;
+    _activeSessionId = null;
     _peerDirectIp = null;
     _peerDirectPort = null;
     _useRelay = false;
@@ -733,6 +735,11 @@ class ControllerSessionService extends ChangeNotifier {
         case ConnectErrPacket err:
           _connectTimeoutTimer?.cancel();
           statusError = RvProtocol.describeConnectError(err.errorCode);
+          if (err.errorCode == RvProtocol.errUpdateRequired) {
+            addLog(
+              'Dispositivo non aggiornato: aggiorna PC Host e controller all\'ultima versione.',
+            );
+          }
           _resetPendingSession();
           connectionState = myDeviceId != null
               ? ControllerConnectionState.readyOnline
@@ -750,6 +757,8 @@ class ControllerSessionService extends ChangeNotifier {
           // Solo durante l'aggancio: un ack tardivo non deve spostare sul
           // relay una sessione P2P già avviata.
           if (relayAck.status == 0 &&
+              relayAck.sessionId != 0 &&
+              relayAck.sessionId == _activeSessionId &&
               relayAck.peerId == targetHostId &&
               (connectionState == ControllerConnectionState.punching ||
                   connectionState == ControllerConnectionState.connecting)) {
@@ -764,7 +773,9 @@ class ControllerSessionService extends ChangeNotifier {
           break;
 
         case RelayKcpDataPacket relayData:
-          if (relayData.sourceId == targetHostId) {
+          if (relayData.sessionId != 0 &&
+              relayData.sessionId == _activeSessionId &&
+              relayData.sourceId == targetHostId) {
             _useRelay = true;
             if (connectionState == ControllerConnectionState.punching ||
                 connectionState == ControllerConnectionState.connecting) {
@@ -779,7 +790,10 @@ class ControllerSessionService extends ChangeNotifier {
         case DisconnectNotifyPacket disc:
           // Un notify rimasto in volo da una sessione precedente non deve
           // chiudere l'aggancio in corso.
-          if (disc.sourceId == targetHostId && isSessionConnected) {
+          if (disc.sessionId != 0 &&
+              disc.sessionId == _activeSessionId &&
+              disc.sourceId == targetHostId &&
+              isSessionConnected) {
             addLog(
               'Il PC Host (${RvProtocol.formatDeviceId(disc.sourceId)}) ha chiuso la sessione.',
             );
@@ -838,15 +852,29 @@ class ControllerSessionService extends ChangeNotifier {
   }
 
   void _onPunchInit(PunchInitPacket punch) {
+    // PC Host v0x01: nessuna identita' di sessione. Il server gli risponde
+    // con UpdateRequired; qui non si apre nulla senza sessionId.
+    if (punch.sessionId == 0) {
+      addLog(
+        'PC Host non aggiornato (protocollo v0x01): aggiorna l\'app PC Host.',
+      );
+      return;
+    }
     // PUNCH duplicato per la sessione già in corso: non ricreare KCP e stato,
     // altrimenti il video si apre e si chiude in continuazione.
     if (punch.convId == activeConvId &&
         punch.peerId == targetHostId &&
+        punch.sessionId == _activeSessionId &&
         _kcp != null &&
         (connectionState == ControllerConnectionState.punching ||
             connectionState == ControllerConnectionState.connecting ||
             isSessionConnected)) {
       return;
+    }
+    // Nuova sessione diversa da quella attiva: chiudere prima la precedente
+    // senza inviare notifiche al PC.
+    if (_activeSessionId != null && _activeSessionId != punch.sessionId) {
+      disconnectFromHost(notifyRemote: false);
     }
     // Nuova sessione (o riaggancio): si azzera lo stato video della vecchia.
     _connectTimeoutTimer?.cancel();
@@ -865,10 +893,11 @@ class ControllerSessionService extends ChangeNotifier {
 
     targetHostId = punch.peerId;
     activeConvId = punch.convId;
+    _activeSessionId = punch.sessionId;
     _useRelay = false;
     connectionState = ControllerConnectionState.punching;
     addLog(
-      'PunchInit ricevuto per PC ${RvProtocol.formatDeviceId(punch.peerId)} (ConvID=${punch.convId})',
+      'PunchInit ricevuto per PC ${RvProtocol.formatDeviceId(punch.peerId)} (ConvID=${punch.convId} | SessionId=${punch.sessionId})',
     );
 
     _kcp = KcpSession(
@@ -918,7 +947,9 @@ class ControllerSessionService extends ChangeNotifier {
     _punchTimer?.cancel();
     _punchTimer = Timer.periodic(const Duration(milliseconds: 110), (timer) {
       attempts++;
-      if (_udpSocket == null || activeConvId != punch.convId) {
+      if (_udpSocket == null ||
+          activeConvId != punch.convId ||
+          _activeSessionId != punch.sessionId) {
         timer.cancel();
         return;
       }
@@ -950,6 +981,7 @@ class ControllerSessionService extends ChangeNotifier {
             sourceId: myDeviceId!,
             targetId: targetHostId!,
             convId: punch.convId,
+            sessionId: punch.sessionId,
           );
           _sendQueue!.send(req, _resolvedServerIp!, serverPort);
         }
@@ -994,10 +1026,13 @@ class ControllerSessionService extends ChangeNotifier {
     } else if (_useRelay &&
         myDeviceId != null &&
         targetHostId != null &&
+        _activeSessionId != null &&
+        _activeSessionId != 0 &&
         _resolvedServerIp != null) {
       final wrapped = RvProtocol.encodeRelayKcpData(
         sourceId: myDeviceId!,
         targetId: targetHostId!,
+        sessionId: _activeSessionId!,
         kcpFrame: datagram,
       );
       _sendQueue!.send(wrapped, _resolvedServerIp!, serverPort);
@@ -1429,6 +1464,18 @@ class ControllerSessionService extends ChangeNotifier {
   }
 
   void disconnectFromHost({bool notifyRemote = true}) {
+    // Chiusura unica e idempotente: se non c'e' una sessione aperta non si
+    // invia nulla, non si ferma nulla e non si tocca lo stato.
+    final hadSession = targetHostId != null ||
+        activeConvId != null ||
+        _activeSessionId != null ||
+        _kcp != null ||
+        connectionState == ControllerConnectionState.connecting ||
+        connectionState == ControllerConnectionState.punching ||
+        connectionState == ControllerConnectionState.connectedP2pLan ||
+        connectionState == ControllerConnectionState.connectedP2pWan ||
+        connectionState == ControllerConnectionState.connectedRelay;
+    if (!hadSession) return;
     unawaited(audioPlayer.stop());
     _connectTimeoutTimer?.cancel();
     _connectTimeoutTimer = null;
@@ -1438,11 +1485,14 @@ class ControllerSessionService extends ChangeNotifier {
     if (notifyRemote &&
         myDeviceId != null &&
         targetHostId != null &&
+        _activeSessionId != null &&
+        _activeSessionId != 0 &&
         _udpSocket != null &&
         _resolvedServerIp != null) {
       final disc = RvProtocol.encodeDisconnectNotify(
         sourceId: myDeviceId!,
         targetId: targetHostId!,
+        sessionId: _activeSessionId!,
       );
       _sendQueue!.send(disc, _resolvedServerIp!, serverPort);
     }
@@ -1454,6 +1504,7 @@ class ControllerSessionService extends ChangeNotifier {
     _waitingForKeyframe = true;
     targetHostId = null;
     activeConvId = null;
+    _activeSessionId = null;
     _peerDirectIp = null;
     _peerDirectPort = null;
     _useRelay = false;

@@ -1,7 +1,8 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 pub const MAGIC: [u8; 2] = [0x52, 0x56]; // "RV"
-pub const PROTOCOL_VERSION: u8 = 0x01;
+pub const PROTOCOL_VERSION: u8 = 0x02;
+pub const LEGACY_PROTOCOL_VERSION: u8 = 0x01;
 pub const HEADER_LEN: usize = 4;
 pub const MAX_PACKET_SIZE: usize = 1500;
 
@@ -45,6 +46,7 @@ pub enum ConnectErrCode {
     InvalidPassword = 2,
     UnauthorizedSource = 3,
     SelfConnect = 4,
+    UpdateRequired = 5,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,12 +85,14 @@ pub enum Packet<'a> {
         token: [u8; 16],
         pass_hash: [u8; 32],
     },
-    /// 0x06: [peer_id:4][peer_pub_ip:4][peer_pub_port:2][peer_lan_ip:4][peer_lan_port:2][conv_id:4][role:1] (21 bytes payload)
+    /// 0x06 v2: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][session_id:4][role:1] (25 bytes payload)
+    /// 0x06 v1: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][role:1] (21 bytes payload, session_id = 0)
     PunchInit {
         peer_id: u32,
         peer_public: SocketAddrV4,
         peer_lan: SocketAddrV4,
         conv_id: u32,
+        session_id: u32,
         role: PunchRole,
     },
     /// 0x07: [target_id:4][err_code:1] (5 bytes payload)
@@ -96,26 +100,37 @@ pub enum Packet<'a> {
         target_id: u32,
         err_code: ConnectErrCode,
     },
-    /// 0x08: [source_id:4][target_id:4][conv_id:4] (12 bytes payload)
+    /// 0x08 v2: [source_id:4][target_id:4][conv_id:4][session_id:4] (16 bytes payload)
+    /// 0x08 v1: [source_id:4][target_id:4][conv_id:4] (12 bytes payload, session_id = 0)
     RelayOpenReq {
         source_id: u32,
         target_id: u32,
         conv_id: u32,
+        session_id: u32,
     },
-    /// 0x09: [peer_id:4][conv_id:4][status:1] (9 bytes payload)
+    /// 0x09 v2: [peer_id:4][conv_id:4][session_id:4][status:1] (13 bytes payload)
+    /// 0x09 v1: [peer_id:4][conv_id:4][status:1] (9 bytes payload, session_id = 0)
     RelayOpenAck {
         peer_id: u32,
         conv_id: u32,
+        session_id: u32,
         status: u8,
     },
-    /// 0x10: [source_id:4][target_id:4][kcp_frame...] (8+ bytes payload)
+    /// 0x10 v2: [source_id:4][target_id:4][session_id:4][kcp_frame...] (12+ bytes payload)
+    /// 0x10 v1: [source_id:4][target_id:4][kcp_frame...] (8+ bytes payload, session_id = 0)
     RelayKcpData {
         source_id: u32,
         target_id: u32,
+        session_id: u32,
         kcp_frame: &'a [u8],
     },
-    /// 0x11: [source_id:4][target_id:4] (8 bytes payload)
-    DisconnectNotify { source_id: u32, target_id: u32 },
+    /// 0x11 v2: [source_id:4][target_id:4][session_id:4] (12 bytes payload)
+    /// 0x11 v1: [source_id:4][target_id:4] (8 bytes payload, session_id = 0)
+    DisconnectNotify {
+        source_id: u32,
+        target_id: u32,
+        session_id: u32,
+    },
     /// 0x12: LAN discovery request (empty payload)
     DiscoverReq,
     /// 0x13: [server_port:2] (2 bytes payload)
@@ -175,7 +190,9 @@ fn read_sockv4(buf: &[u8], offset: usize) -> SocketAddrV4 {
     SocketAddrV4::new(ip, port)
 }
 
-pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
+/// Parses a packet and also returns the protocol version found on the wire.
+/// Accepts v0x02 and legacy v0x01 (session_id = 0).
+pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolError> {
     if buf.len() < HEADER_LEN {
         return Err(ProtocolError::TooShort);
     }
@@ -183,13 +200,14 @@ pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
         return Err(ProtocolError::BadMagic);
     }
     let version = buf[2];
-    if version != PROTOCOL_VERSION {
+    if version != PROTOCOL_VERSION && version != LEGACY_PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
+    let legacy = version == LEGACY_PROTOCOL_VERSION;
     let opcode = buf[3];
     let payload = &buf[HEADER_LEN..];
 
-    match opcode {
+    let packet = match opcode {
         0x01 => {
             if payload.len() < 55 {
                 return Err(ProtocolError::InvalidPayload);
@@ -201,12 +219,12 @@ pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
             let lan_addr = read_sockv4(payload, 17);
             let mut pass_hash = [0u8; 32];
             pass_hash.copy_from_slice(&payload[23..55]);
-            Ok(Packet::RegisterReq {
+            Packet::RegisterReq {
                 token,
                 device_type,
                 lan_addr,
                 pass_hash,
-            })
+            }
         }
         0x02 => {
             if payload.len() < 11 {
@@ -215,29 +233,29 @@ pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
             let assigned_id = read_u32(payload, 0);
             let public_addr = read_sockv4(payload, 4);
             let status = payload[10];
-            Ok(Packet::RegisterAck {
+            Packet::RegisterAck {
                 assigned_id,
                 public_addr,
                 status,
-            })
+            }
         }
         0x03 => {
             if payload.len() < 12 {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::HeartbeatPing {
+            Packet::HeartbeatPing {
                 device_id: read_u32(payload, 0),
                 timestamp_ms: read_u64(payload, 4),
-            })
+            }
         }
         0x04 => {
             if payload.len() < 12 {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::HeartbeatPong {
+            Packet::HeartbeatPong {
                 timestamp_ms: read_u64(payload, 0),
                 online_peers: read_u32(payload, 8),
-            })
+            }
         }
         0x05 => {
             if payload.len() < 56 {
@@ -249,33 +267,40 @@ pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
             token.copy_from_slice(&payload[8..24]);
             let mut pass_hash = [0u8; 32];
             pass_hash.copy_from_slice(&payload[24..56]);
-            Ok(Packet::ConnectReq {
+            Packet::ConnectReq {
                 source_id,
                 target_id,
                 token,
                 pass_hash,
-            })
+            }
         }
         0x06 => {
-            if payload.len() < 21 {
+            let min_len = if legacy { 21 } else { 25 };
+            if payload.len() < min_len {
                 return Err(ProtocolError::InvalidPayload);
             }
             let peer_id = read_u32(payload, 0);
             let peer_public = read_sockv4(payload, 4);
             let peer_lan = read_sockv4(payload, 10);
             let conv_id = read_u32(payload, 16);
-            let role = match payload[20] {
+            let (session_id, role_byte) = if legacy {
+                (0, payload[20])
+            } else {
+                (read_u32(payload, 20), payload[24])
+            };
+            let role = match role_byte {
                 1 => PunchRole::Host,
                 2 => PunchRole::Client,
                 _ => return Err(ProtocolError::InvalidPayload),
             };
-            Ok(Packet::PunchInit {
+            Packet::PunchInit {
                 peer_id,
                 peer_public,
                 peer_lan,
                 conv_id,
+                session_id,
                 role,
-            })
+            }
         }
         0x07 => {
             if payload.len() < 5 {
@@ -287,63 +312,86 @@ pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
                 2 => ConnectErrCode::InvalidPassword,
                 3 => ConnectErrCode::UnauthorizedSource,
                 4 => ConnectErrCode::SelfConnect,
+                5 => ConnectErrCode::UpdateRequired,
                 _ => return Err(ProtocolError::InvalidPayload),
             };
-            Ok(Packet::ConnectErr {
+            Packet::ConnectErr {
                 target_id,
                 err_code,
-            })
+            }
         }
         0x08 => {
-            if payload.len() < 12 {
+            let min_len = if legacy { 12 } else { 16 };
+            if payload.len() < min_len {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::RelayOpenReq {
+            let session_id = if legacy { 0 } else { read_u32(payload, 12) };
+            Packet::RelayOpenReq {
                 source_id: read_u32(payload, 0),
                 target_id: read_u32(payload, 4),
                 conv_id: read_u32(payload, 8),
-            })
+                session_id,
+            }
         }
         0x09 => {
-            if payload.len() < 9 {
+            let min_len = if legacy { 9 } else { 13 };
+            if payload.len() < min_len {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::RelayOpenAck {
+            let (session_id, status) = if legacy {
+                (0, payload[8])
+            } else {
+                (read_u32(payload, 8), payload[12])
+            };
+            Packet::RelayOpenAck {
                 peer_id: read_u32(payload, 0),
                 conv_id: read_u32(payload, 4),
-                status: payload[8],
-            })
+                session_id,
+                status,
+            }
         }
         0x10 => {
-            if payload.len() < 9 {
+            let (min_len, frame_offset) = if legacy { (9, 8) } else { (13, 12) };
+            if payload.len() < min_len {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::RelayKcpData {
+            let session_id = if legacy { 0 } else { read_u32(payload, 8) };
+            Packet::RelayKcpData {
                 source_id: read_u32(payload, 0),
                 target_id: read_u32(payload, 4),
-                kcp_frame: &payload[8..],
-            })
+                session_id,
+                kcp_frame: &payload[frame_offset..],
+            }
         }
         0x11 => {
-            if payload.len() < 8 {
+            let min_len = if legacy { 8 } else { 12 };
+            if payload.len() < min_len {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::DisconnectNotify {
+            let session_id = if legacy { 0 } else { read_u32(payload, 8) };
+            Packet::DisconnectNotify {
                 source_id: read_u32(payload, 0),
                 target_id: read_u32(payload, 4),
-            })
+                session_id,
+            }
         }
-        0x12 => Ok(Packet::DiscoverReq),
+        0x12 => Packet::DiscoverReq,
         0x13 => {
             if payload.len() < 2 {
                 return Err(ProtocolError::InvalidPayload);
             }
-            Ok(Packet::DiscoverAck {
+            Packet::DiscoverAck {
                 server_port: read_u16(payload, 0),
-            })
+            }
         }
-        other => Err(ProtocolError::UnknownOpcode(other)),
-    }
+        other => return Err(ProtocolError::UnknownOpcode(other)),
+    };
+    Ok((packet, version))
+}
+
+#[cfg(test)]
+pub fn parse_packet(buf: &[u8]) -> Result<Packet<'_>, ProtocolError> {
+    parse_packet_versioned(buf).map(|(pkt, _)| pkt)
 }
 
 fn write_sockv4(out: &mut Vec<u8>, addr: SocketAddrV4) {
@@ -351,10 +399,22 @@ fn write_sockv4(out: &mut Vec<u8>, addr: SocketAddrV4) {
     out.extend_from_slice(&addr.port().to_be_bytes());
 }
 
+/// Encodes a packet in the current protocol version (0x02).
 pub fn encode_packet(pkt: &Packet<'_>, out: &mut Vec<u8>) {
+    encode_packet_version(pkt, PROTOCOL_VERSION, out);
+}
+
+/// Encodes a packet in the requested protocol version.
+/// Version 0x01 writes legacy layouts without session_id; any other value writes v0x02.
+pub fn encode_packet_version(pkt: &Packet<'_>, version: u8, out: &mut Vec<u8>) {
+    let legacy = version == LEGACY_PROTOCOL_VERSION;
     out.clear();
     out.extend_from_slice(&MAGIC);
-    out.push(PROTOCOL_VERSION);
+    out.push(if legacy {
+        LEGACY_PROTOCOL_VERSION
+    } else {
+        PROTOCOL_VERSION
+    });
 
     match pkt {
         Packet::RegisterReq {
@@ -412,6 +472,7 @@ pub fn encode_packet(pkt: &Packet<'_>, out: &mut Vec<u8>) {
             peer_public,
             peer_lan,
             conv_id,
+            session_id,
             role,
         } => {
             out.push(0x06);
@@ -419,6 +480,9 @@ pub fn encode_packet(pkt: &Packet<'_>, out: &mut Vec<u8>) {
             write_sockv4(out, *peer_public);
             write_sockv4(out, *peer_lan);
             out.extend_from_slice(&conv_id.to_be_bytes());
+            if !legacy {
+                out.extend_from_slice(&session_id.to_be_bytes());
+            }
             out.push(*role as u8);
         }
         Packet::ConnectErr {
@@ -433,39 +497,55 @@ pub fn encode_packet(pkt: &Packet<'_>, out: &mut Vec<u8>) {
             source_id,
             target_id,
             conv_id,
+            session_id,
         } => {
             out.push(0x08);
             out.extend_from_slice(&source_id.to_be_bytes());
             out.extend_from_slice(&target_id.to_be_bytes());
             out.extend_from_slice(&conv_id.to_be_bytes());
+            if !legacy {
+                out.extend_from_slice(&session_id.to_be_bytes());
+            }
         }
         Packet::RelayOpenAck {
             peer_id,
             conv_id,
+            session_id,
             status,
         } => {
             out.push(0x09);
             out.extend_from_slice(&peer_id.to_be_bytes());
             out.extend_from_slice(&conv_id.to_be_bytes());
+            if !legacy {
+                out.extend_from_slice(&session_id.to_be_bytes());
+            }
             out.push(*status);
         }
         Packet::RelayKcpData {
             source_id,
             target_id,
+            session_id,
             kcp_frame,
         } => {
             out.push(0x10);
             out.extend_from_slice(&source_id.to_be_bytes());
             out.extend_from_slice(&target_id.to_be_bytes());
+            if !legacy {
+                out.extend_from_slice(&session_id.to_be_bytes());
+            }
             out.extend_from_slice(kcp_frame);
         }
         Packet::DisconnectNotify {
             source_id,
             target_id,
+            session_id,
         } => {
             out.push(0x11);
             out.extend_from_slice(&source_id.to_be_bytes());
             out.extend_from_slice(&target_id.to_be_bytes());
+            if !legacy {
+                out.extend_from_slice(&session_id.to_be_bytes());
+            }
         }
         Packet::DiscoverReq => {
             out.push(0x12);
@@ -474,5 +554,127 @@ pub fn encode_packet(pkt: &Packet<'_>, out: &mut Vec<u8>) {
             out.push(0x13);
             out.extend_from_slice(&server_port.to_be_bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pub_addr() -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 10), 40000)
+    }
+
+    fn lan_addr() -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 5000)
+    }
+
+    #[test]
+    fn test_v2_roundtrip_with_session_id() {
+        let punch = Packet::PunchInit {
+            peer_id: 0x0001_0203,
+            peer_public: pub_addr(),
+            peer_lan: lan_addr(),
+            conv_id: 0xAABB_CCDD,
+            session_id: 0x1122_3344,
+            role: PunchRole::Host,
+        };
+        let mut out = Vec::new();
+        encode_packet(&punch, &mut out);
+        assert_eq!(out[2], 0x02);
+        assert_eq!(out.len(), HEADER_LEN + 25);
+        assert_eq!(parse_packet(&out).unwrap(), punch);
+
+        let open = Packet::RelayOpenReq {
+            source_id: 1,
+            target_id: 2,
+            conv_id: 3,
+            session_id: 0x5566_7788,
+        };
+        encode_packet(&open, &mut out);
+        assert_eq!(out.len(), HEADER_LEN + 16);
+        assert_eq!(parse_packet(&out).unwrap(), open);
+
+        let ack = Packet::RelayOpenAck {
+            peer_id: 2,
+            conv_id: 3,
+            session_id: 0x5566_7788,
+            status: 0,
+        };
+        encode_packet(&ack, &mut out);
+        assert_eq!(out.len(), HEADER_LEN + 13);
+        assert_eq!(parse_packet(&out).unwrap(), ack);
+
+        let data = Packet::RelayKcpData {
+            source_id: 1,
+            target_id: 2,
+            session_id: 0x5566_7788,
+            kcp_frame: &[1, 2, 3, 4],
+        };
+        encode_packet(&data, &mut out);
+        assert_eq!(out.len(), HEADER_LEN + 12 + 4);
+        assert_eq!(parse_packet(&out).unwrap(), data);
+
+        let disc = Packet::DisconnectNotify {
+            source_id: 1,
+            target_id: 2,
+            session_id: 0x5566_7788,
+        };
+        encode_packet(&disc, &mut out);
+        assert_eq!(out.len(), HEADER_LEN + 12);
+        assert_eq!(parse_packet(&out).unwrap(), disc);
+    }
+
+    #[test]
+    fn test_v1_legacy_layouts_parse_with_zero_session() {
+        let mut out = Vec::new();
+        let punch = Packet::PunchInit {
+            peer_id: 7,
+            peer_public: pub_addr(),
+            peer_lan: lan_addr(),
+            conv_id: 9,
+            session_id: 0,
+            role: PunchRole::Client,
+        };
+        encode_packet_version(&punch, LEGACY_PROTOCOL_VERSION, &mut out);
+        assert_eq!(out[2], 0x01);
+        assert_eq!(out.len(), HEADER_LEN + 21);
+        assert_eq!(out[HEADER_LEN + 20], 2); // role Client at payload[20]
+        let (parsed, version) = parse_packet_versioned(&out).unwrap();
+        assert_eq!(version, 0x01);
+        assert_eq!(parsed, punch);
+
+        let data = Packet::RelayKcpData {
+            source_id: 1,
+            target_id: 2,
+            session_id: 0,
+            kcp_frame: &[9, 8, 7],
+        };
+        encode_packet_version(&data, LEGACY_PROTOCOL_VERSION, &mut out);
+        assert_eq!(out.len(), HEADER_LEN + 8 + 3);
+        assert_eq!(parse_packet(&out).unwrap(), data);
+    }
+
+    #[test]
+    fn test_update_required_error_roundtrip() {
+        let err = Packet::ConnectErr {
+            target_id: 42,
+            err_code: ConnectErrCode::UpdateRequired,
+        };
+        let mut out = Vec::new();
+        encode_packet_version(&err, LEGACY_PROTOCOL_VERSION, &mut out);
+        assert_eq!(out[2], 0x01);
+        assert_eq!(parse_packet(&out).unwrap(), err);
+    }
+
+    #[test]
+    fn test_rejects_unknown_version_and_short_payloads() {
+        let mut out = vec![MAGIC[0], MAGIC[1], 0x03, 0x12];
+        assert_eq!(
+            parse_packet(&out),
+            Err(ProtocolError::UnsupportedVersion(0x03))
+        );
+        out = vec![MAGIC[0], MAGIC[1], 0x02, 0x10, 0, 0, 0];
+        assert_eq!(parse_packet(&out), Err(ProtocolError::InvalidPayload));
     }
 }

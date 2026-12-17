@@ -23,7 +23,8 @@ void main() {
       expect(pkt.length, 59);
       expect(pkt[0], 0x52);
       expect(pkt[1], 0x56);
-      expect(pkt[2], 0x01);
+      expect(pkt[2], RvProtocol.version);
+      expect(pkt[2], 0x02);
       expect(pkt[3], RvProtocol.opRegisterReq);
       expect(pkt[20], RvProtocol.deviceMobileController);
       expect(pkt.sublist(21, 25), [192, 168, 1, 55]);
@@ -33,7 +34,7 @@ void main() {
       final bd = ByteData.sublistView(ackBytes);
       ackBytes[0] = 0x52;
       ackBytes[1] = 0x56;
-      ackBytes[2] = 0x01;
+      ackBytes[2] = RvProtocol.version;
       ackBytes[3] = RvProtocol.opRegisterAck;
       bd.setUint32(4, 123456789, Endian.big);
       ackBytes.setRange(8, 12, [93, 44, 12, 8]);
@@ -51,13 +52,13 @@ void main() {
 
     test('DiscoverReq & DiscoverAck (LAN auto-discovery)', () {
       final req = RvProtocol.encodeDiscoverReq();
-      expect(req, [0x52, 0x56, 0x01, RvProtocol.opDiscoverReq]);
+      expect(req, [0x52, 0x56, RvProtocol.version, RvProtocol.opDiscoverReq]);
 
       final ackBytes = Uint8List(6);
       final bd = ByteData.sublistView(ackBytes);
       ackBytes[0] = 0x52;
       ackBytes[1] = 0x56;
-      ackBytes[2] = 0x01;
+      ackBytes[2] = RvProtocol.version;
       ackBytes[3] = RvProtocol.opDiscoverAck;
       bd.setUint16(4, 21116, Endian.big);
 

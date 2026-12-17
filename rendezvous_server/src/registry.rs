@@ -1,6 +1,6 @@
 use crate::protocol::{ConnectErrCode, DeviceType};
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
@@ -12,6 +12,9 @@ pub const MIN_DEVICE_ID: u32 = 100_000_000;
 pub const MAX_DEVICE_ID: u32 = 999_999_999;
 pub const ID_SPAN: u32 = MAX_DEVICE_ID - MIN_DEVICE_ID + 1;
 pub const PEER_TIMEOUT: Duration = Duration::from_secs(60);
+/// Numero massimo di ID di sessione chiusi ricordati per contabilizzare i
+/// pacchetti tardivi e mantenere idempotente la chiusura.
+const CLOSED_SESSION_MEMORY: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct PeerSession {
@@ -23,7 +26,15 @@ pub struct PeerSession {
     pub lan_addr: SocketAddrV4,
     pub pass_hash: [u8; 32],
     pub last_seen: Instant,
-    pub authorized_peers: HashSet<u32>,
+}
+
+/// Identità della sessione: distinta dalla coppia di dispositivi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub session_id: u32,
+    pub conv_id: u32,
+    pub source_id: u32,
+    pub target_id: u32,
 }
 
 pub struct PunchPair {
@@ -36,12 +47,38 @@ pub struct PunchPair {
     pub target_lan: SocketAddrV4,
     pub target_sock: SocketAddr,
     pub conv_id: u32,
+    pub session_id: u32,
+}
+
+/// Esito della verifica di apertura/inoltro relay su una sessione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayCheck {
+    Authorized {
+        target_sock: SocketAddr,
+        conv_id: u32,
+        session_id: u32,
+    },
+    /// Sessione mai esistita (es. pacchetti legacy): nessun inoltro, nessuno scarto.
+    AlreadyClosed,
+    /// Sessione presente ma non valida (o già chiusa): scartare e contabilizzare.
+    Rejected,
+}
+
+/// Esito della chiusura centralizzata di una sessione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseOutcome {
+    Closed { target_sock: Option<SocketAddr> },
+    AlreadyClosed,
+    Rejected,
 }
 
 pub struct PeerRegistry {
     token_to_id: HashMap<[u8; 16], u32>,
     id_to_token: HashMap<u32, [u8; 16]>,
     online_peers: HashMap<u32, PeerSession>,
+    sessions: HashMap<u32, SessionRecord>,
+    closed_sessions: VecDeque<u32>,
+    next_session_id: u32,
     db_path: Option<PathBuf>,
     entropy_state: RandomState,
     counter: u64,
@@ -60,6 +97,9 @@ impl PeerRegistry {
             token_to_id: HashMap::new(),
             id_to_token: HashMap::new(),
             online_peers: HashMap::new(),
+            sessions: HashMap::new(),
+            closed_sessions: VecDeque::new(),
+            next_session_id: 1,
             db_path,
             entropy_state: RandomState::new(),
             counter: 1,
@@ -137,12 +177,6 @@ impl PeerRegistry {
             self.save_to_disk();
         }
 
-        let authorized_peers = self
-            .online_peers
-            .get(&device_id)
-            .map(|p| p.authorized_peers.clone())
-            .unwrap_or_default();
-
         let session = PeerSession {
             device_id,
             token,
@@ -152,9 +186,10 @@ impl PeerRegistry {
             lan_addr,
             pass_hash,
             last_seen: Instant::now(),
-            authorized_peers,
         };
 
+        // Una nuova registrazione invalida le sessioni precedenti del peer.
+        self.revoke_sessions_involving(device_id);
         self.online_peers.insert(device_id, session);
         Ok((device_id, public_v4, newly_allocated))
     }
@@ -182,18 +217,15 @@ impl PeerRegistry {
             return Err(ConnectErrCode::SelfConnect);
         }
 
-        let (source_public, source_lan) = {
+        let source_lan = {
             let src = self
                 .online_peers
-                .get_mut(&source_id)
+                .get(&source_id)
                 .ok_or(ConnectErrCode::UnauthorizedSource)?;
-            if src.token != source_token {
+            if src.token != source_token || src.last_seen.elapsed() > PEER_TIMEOUT {
                 return Err(ConnectErrCode::UnauthorizedSource);
             }
-            src.last_seen = Instant::now();
-            src.public_addr = src_addr;
-            src.public_v4 = to_socket_v4(src_addr);
-            (src.public_v4, src.lan_addr)
+            src.lan_addr
         };
 
         let (target_public, target_lan, target_sock) = {
@@ -211,14 +243,29 @@ impl PeerRegistry {
             (tgt.public_v4, tgt.lan_addr, tgt.public_addr)
         };
 
+        // Tutte le validazioni sono passate: solo ora si modifica lo stato.
         if let Some(src) = self.online_peers.get_mut(&source_id) {
-            src.authorized_peers.insert(target_id);
+            src.last_seen = Instant::now();
+            src.public_addr = src_addr;
+            src.public_v4 = to_socket_v4(src_addr);
         }
-        if let Some(tgt) = self.online_peers.get_mut(&target_id) {
-            tgt.authorized_peers.insert(source_id);
-        }
+        let source_public = to_socket_v4(src_addr);
+
+        // Una nuova connessione revoca le sessioni precedenti dei due peer.
+        self.revoke_sessions_involving(source_id);
+        self.revoke_sessions_involving(target_id);
 
         let conv_id = self.next_conv_id();
+        let session_id = self.allocate_session_id();
+        self.sessions.insert(
+            session_id,
+            SessionRecord {
+                session_id,
+                conv_id,
+                source_id,
+                target_id,
+            },
+        );
         Ok(PunchPair {
             source_id,
             source_public,
@@ -229,61 +276,168 @@ impl PeerRegistry {
             target_lan,
             target_sock,
             conv_id,
+            session_id,
         })
     }
 
-    pub fn authorize_relay(
+    fn allocate_session_id(&mut self) -> u32 {
+        loop {
+            let candidate = self.next_session_id;
+            self.next_session_id = self.next_session_id.wrapping_add(1);
+            if candidate != 0
+                && !self.sessions.contains_key(&candidate)
+                && !self.is_closed(candidate)
+            {
+                return candidate;
+            }
+        }
+    }
+
+    fn is_closed(&self, session_id: u32) -> bool {
+        self.closed_sessions.contains(&session_id)
+    }
+
+    fn mark_closed(&mut self, session_id: u32) {
+        if session_id == 0 || self.closed_sessions.contains(&session_id) {
+            return;
+        }
+        if self.closed_sessions.len() >= CLOSED_SESSION_MEMORY {
+            self.closed_sessions.pop_front();
+        }
+        self.closed_sessions.push_back(session_id);
+    }
+
+    fn revoke_session(&mut self, session_id: u32) {
+        if self.sessions.remove(&session_id).is_some() {
+            self.mark_closed(session_id);
+        }
+    }
+
+    fn revoke_sessions_involving(&mut self, device_id: u32) {
+        let ids: Vec<u32> = self
+            .sessions
+            .values()
+            .filter(|s| s.source_id == device_id || s.target_id == device_id)
+            .map(|s| s.session_id)
+            .collect();
+        for id in ids {
+            self.revoke_session(id);
+        }
+    }
+
+    /// Verifica un pacchetto di relay contro la sessione corrente.
+    ///
+    /// - `AlreadyClosed`: sessione mai esistita (es. client v1, session_id 0):
+    ///   nessun inoltro e nessun drop.
+    /// - `Rejected`: sessione chiusa/scaduta o dati incoerenti: drop e nessuna
+    ///   modifica dello stato (in particolare non rinnova `last_seen`).
+    /// - `Authorized`: sessione valida; aggiorna solo `last_seen` del mittente.
+    fn verify_relay(
         &mut self,
         source_id: u32,
         target_id: u32,
+        conv_id: Option<u32>,
+        session_id: u32,
         src_addr: SocketAddr,
-    ) -> Option<SocketAddr> {
-        let target_sock = {
-            let tgt = self.online_peers.get(&target_id)?;
-            if tgt.last_seen.elapsed() > PEER_TIMEOUT {
-                return None;
+    ) -> RelayCheck {
+        if session_id == 0 {
+            return RelayCheck::AlreadyClosed;
+        }
+        let record = match self.sessions.get(&session_id) {
+            Some(record) => *record,
+            None => {
+                if self.is_closed(session_id) {
+                    return RelayCheck::Rejected;
+                }
+                return RelayCheck::AlreadyClosed;
             }
-            tgt.public_addr
         };
-
-        let need_auth = {
-            let src = self.online_peers.get_mut(&source_id)?;
-            if src.public_addr != src_addr {
-                // NAT rebinding (es. telefono da Wi-Fi a LTE): il client ha
-                // cambiato indirizzo e il suo heartbeat può arrivare fino a
-                // 18 s dopo. Aggiorniamo qui l'indirizzo, come fa heartbeat(),
-                // così il relay non resta muto fino al battito successivo.
-                src.public_addr = src_addr;
-                src.public_v4 = to_socket_v4(src_addr);
-            }
-            !src.authorized_peers.contains(&target_id)
-        };
-        // Tollerante: se il pairing è stato cancellato da un DisconnectNotify
-        // rimasto in volo, lo ricrea purché entrambi i peer siano online.
-        // Prima il relay falliva e la sessione cadeva del tutto.
-        if need_auth {
-            if let Some(src) = self.online_peers.get_mut(&source_id) {
-                src.authorized_peers.insert(target_id);
-            }
-            if let Some(tgt) = self.online_peers.get_mut(&target_id) {
-                tgt.authorized_peers.insert(source_id);
+        let pair_matches = (record.source_id == source_id && record.target_id == target_id)
+            || (record.source_id == target_id && record.target_id == source_id);
+        if !pair_matches {
+            return RelayCheck::Rejected;
+        }
+        if let Some(expected_conv) = conv_id {
+            if record.conv_id != expected_conv {
+                return RelayCheck::Rejected;
             }
         }
-        if let Some(src) = self.online_peers.get_mut(&source_id) {
-            src.last_seen = Instant::now();
+        let target_sock = match self.online_peers.get(&target_id) {
+            Some(peer) if peer.last_seen.elapsed() <= PEER_TIMEOUT => peer.public_addr,
+            _ => return RelayCheck::Rejected,
+        };
+        let sender_valid = match self.online_peers.get(&source_id) {
+            Some(peer) => peer.last_seen.elapsed() <= PEER_TIMEOUT && peer.public_addr == src_addr,
+            None => false,
+        };
+        if !sender_valid {
+            return RelayCheck::Rejected;
         }
-        Some(target_sock)
+        if let Some(peer) = self.online_peers.get_mut(&source_id) {
+            peer.last_seen = Instant::now();
+        }
+        RelayCheck::Authorized {
+            target_sock,
+            conv_id: record.conv_id,
+            session_id,
+        }
     }
 
-    pub fn disconnect_pair(&mut self, source_id: u32, target_id: u32) -> Option<SocketAddr> {
-        if let Some(src) = self.online_peers.get_mut(&source_id) {
-            src.authorized_peers.remove(&target_id);
+    pub fn verify_relay_open(
+        &mut self,
+        source_id: u32,
+        target_id: u32,
+        conv_id: u32,
+        session_id: u32,
+        src_addr: SocketAddr,
+    ) -> RelayCheck {
+        self.verify_relay(source_id, target_id, Some(conv_id), session_id, src_addr)
+    }
+
+    pub fn verify_relay_data(
+        &mut self,
+        source_id: u32,
+        target_id: u32,
+        session_id: u32,
+        src_addr: SocketAddr,
+    ) -> RelayCheck {
+        self.verify_relay(source_id, target_id, None, session_id, src_addr)
+    }
+
+    pub fn close_session(
+        &mut self,
+        session_id: u32,
+        requester_id: u32,
+        other_id: u32,
+        src_addr: SocketAddr,
+    ) -> CloseOutcome {
+        if session_id == 0 {
+            return CloseOutcome::AlreadyClosed;
         }
-        if let Some(tgt) = self.online_peers.get_mut(&target_id) {
-            tgt.authorized_peers.remove(&source_id);
-            return Some(tgt.public_addr);
+        let record = match self.sessions.get(&session_id) {
+            Some(record) => *record,
+            None => return CloseOutcome::AlreadyClosed,
+        };
+        let pair_matches = (record.source_id == requester_id && record.target_id == other_id)
+            || (record.source_id == other_id && record.target_id == requester_id);
+        if !pair_matches {
+            return CloseOutcome::Rejected;
         }
-        None
+        let requester_valid = match self.online_peers.get(&requester_id) {
+            Some(peer) => peer.last_seen.elapsed() <= PEER_TIMEOUT && peer.public_addr == src_addr,
+            None => false,
+        };
+        if !requester_valid {
+            return CloseOutcome::Rejected;
+        }
+        self.sessions.remove(&session_id);
+        self.mark_closed(session_id);
+        let target_sock = self
+            .online_peers
+            .get(&other_id)
+            .filter(|p| p.last_seen.elapsed() <= PEER_TIMEOUT)
+            .map(|p| p.public_addr);
+        CloseOutcome::Closed { target_sock }
     }
 
     pub fn evict_expired(&mut self) -> Vec<u32> {
@@ -295,6 +449,7 @@ impl PeerRegistry {
         }
         for id in &expired {
             self.online_peers.remove(id);
+            self.revoke_sessions_involving(*id);
         }
         expired
     }
@@ -437,4 +592,297 @@ fn temp_db_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".tmp");
     PathBuf::from(os)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASS_OPEN: [u8; 32] = [0u8; 32];
+
+    fn addr(port: u16) -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 10), port))
+    }
+
+    fn lan(port: u16) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 10), port)
+    }
+
+    fn token(n: u8) -> [u8; 16] {
+        [n; 16]
+    }
+
+    fn register(reg: &mut PeerRegistry, tok: u8, port: u16) -> u32 {
+        let (id, _, _) = reg
+            .register_or_refresh(
+                token(tok),
+                DeviceType::PcHost,
+                addr(port),
+                lan(port),
+                PASS_OPEN,
+            )
+            .unwrap();
+        id
+    }
+
+    fn setup() -> (PeerRegistry, u32, u32, PunchPair) {
+        let mut reg = PeerRegistry::new(None);
+        let dst = register(&mut reg, 2, 2000);
+        let src = register(&mut reg, 1, 1000);
+        let pair = reg
+            .initiate_connection(src, dst, token(1), PASS_OPEN, addr(1000))
+            .unwrap();
+        (reg, src, dst, pair)
+    }
+
+    fn expire_peer(reg: &mut PeerRegistry, id: u32) {
+        reg.online_peers.get_mut(&id).unwrap().last_seen =
+            Instant::now() - PEER_TIMEOUT - Duration::from_secs(1);
+    }
+
+    #[test]
+    fn test_close_session_once_then_idempotent() {
+        let (mut reg, src, dst, pair) = setup();
+        assert_eq!(
+            reg.close_session(pair.session_id, src, dst, addr(1000)),
+            CloseOutcome::Closed {
+                target_sock: Some(addr(2000))
+            }
+        );
+        assert_eq!(
+            reg.close_session(pair.session_id, src, dst, addr(1000)),
+            CloseOutcome::AlreadyClosed
+        );
+        assert_eq!(
+            reg.close_session(pair.session_id, dst, src, addr(2000)),
+            CloseOutcome::AlreadyClosed
+        );
+    }
+
+    #[test]
+    fn test_close_session_with_expired_peer_has_no_target_sock() {
+        let (mut reg, src, dst, pair) = setup();
+        expire_peer(&mut reg, dst);
+        assert_eq!(
+            reg.close_session(pair.session_id, src, dst, addr(1000)),
+            CloseOutcome::Closed { target_sock: None }
+        );
+    }
+
+    #[test]
+    fn test_close_session_rejects_wrong_requester_or_addr() {
+        let (mut reg, src, dst, pair) = setup();
+        let other = register(&mut reg, 3, 3000);
+        assert_eq!(
+            reg.close_session(pair.session_id, other, dst, addr(3000)),
+            CloseOutcome::Rejected
+        );
+        assert_eq!(
+            reg.close_session(pair.session_id, src, dst, addr(1999)),
+            CloseOutcome::Rejected
+        );
+        assert_eq!(
+            reg.close_session(pair.session_id, src, other, addr(1000)),
+            CloseOutcome::Rejected
+        );
+        // La sessione valida resta aperta dopo i tentativi scartati.
+        assert!(reg.sessions.contains_key(&pair.session_id));
+    }
+
+    #[test]
+    fn test_zero_session_id_is_already_closed() {
+        let (mut reg, src, dst, _) = setup();
+        assert_eq!(
+            reg.verify_relay_open(src, dst, 1, 0, addr(1000)),
+            RelayCheck::AlreadyClosed
+        );
+        assert_eq!(
+            reg.verify_relay_data(src, dst, 0, addr(1000)),
+            RelayCheck::AlreadyClosed
+        );
+        assert_eq!(
+            reg.close_session(0, src, dst, addr(1000)),
+            CloseOutcome::AlreadyClosed
+        );
+    }
+
+    #[test]
+    fn test_tombstone_is_rejected_and_never_forwarded() {
+        let (mut reg, src, dst, pair) = setup();
+        let _ = reg.close_session(pair.session_id, src, dst, addr(1000));
+        assert_eq!(
+            reg.verify_relay_open(src, dst, pair.conv_id, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(
+            reg.verify_relay_data(dst, src, pair.session_id, addr(2000)),
+            RelayCheck::Rejected
+        );
+    }
+
+    #[test]
+    fn test_second_connection_revokes_first_and_old_is_rejected() {
+        let (mut reg, src, dst, first) = setup();
+        let second = reg
+            .initiate_connection(src, dst, token(1), PASS_OPEN, addr(1000))
+            .unwrap();
+        assert_ne!(first.session_id, second.session_id);
+        assert_eq!(
+            reg.verify_relay_data(src, dst, first.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(
+            reg.verify_relay_data(src, dst, second.session_id, addr(1000)),
+            RelayCheck::Authorized {
+                target_sock: addr(2000),
+                conv_id: second.conv_id,
+                session_id: second.session_id
+            }
+        );
+        // La chiusura tardiva della vecchia sessione non tocca la nuova.
+        assert_eq!(
+            reg.close_session(first.session_id, src, dst, addr(1000)),
+            CloseOutcome::AlreadyClosed
+        );
+        assert!(reg.sessions.contains_key(&second.session_id));
+    }
+
+    #[test]
+    fn test_reconnect_after_close_works_with_reverse_pair() {
+        let (mut reg, src, dst, first) = setup();
+        let _ = reg.close_session(first.session_id, dst, src, addr(2000));
+        let second = reg
+            .initiate_connection(dst, src, token(2), PASS_OPEN, addr(2000))
+            .unwrap();
+        assert_eq!(
+            reg.verify_relay_open(dst, src, second.conv_id, second.session_id, addr(2000)),
+            RelayCheck::Authorized {
+                target_sock: addr(1000),
+                conv_id: second.conv_id,
+                session_id: second.session_id
+            }
+        );
+        assert_eq!(
+            reg.verify_relay_data(src, dst, second.session_id, addr(1000)),
+            RelayCheck::Authorized {
+                target_sock: addr(2000),
+                conv_id: second.conv_id,
+                session_id: second.session_id
+            }
+        );
+        assert_eq!(
+            reg.verify_relay_data(src, dst, first.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+    }
+
+    #[test]
+    fn test_relay_rejects_wrong_conv_wrong_pair_wrong_sender() {
+        let (mut reg, src, dst, pair) = setup();
+        let other = register(&mut reg, 3, 3000);
+        assert_eq!(
+            reg.verify_relay_open(src, dst, pair.conv_id ^ 1, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(
+            reg.verify_relay_open(src, other, pair.conv_id, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1999)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(
+            reg.verify_relay_data(other, dst, pair.session_id, addr(3000)),
+            RelayCheck::Rejected
+        );
+    }
+
+    #[test]
+    fn test_relay_requires_active_sender_and_target() {
+        let (mut reg, src, dst, pair) = setup();
+        expire_peer(&mut reg, src);
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        reg.heartbeat(src, addr(1000));
+        expire_peer(&mut reg, dst);
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+    }
+
+    #[test]
+    fn test_rejected_data_does_not_renew_last_seen() {
+        let (mut reg, src, dst, first) = setup();
+        let second = reg
+            .initiate_connection(src, dst, token(1), PASS_OPEN, addr(1000))
+            .unwrap();
+        let old_seen = Instant::now() - Duration::from_secs(30);
+        reg.online_peers.get_mut(&src).unwrap().last_seen = old_seen;
+        assert_eq!(
+            reg.verify_relay_data(src, dst, first.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        assert_eq!(reg.online_peers.get(&src).unwrap().last_seen, old_seen);
+        // Un pacchetto valido rinnova solo il mittente.
+        let target_seen = reg.online_peers.get(&dst).unwrap().last_seen;
+        assert!(matches!(
+            reg.verify_relay_data(src, dst, second.session_id, addr(1000)),
+            RelayCheck::Authorized { .. }
+        ));
+        assert!(reg.online_peers.get(&src).unwrap().last_seen > old_seen);
+        assert_eq!(reg.online_peers.get(&dst).unwrap().last_seen, target_seen);
+    }
+
+    #[test]
+    fn test_register_refresh_revokes_sessions() {
+        let (mut reg, src, dst, pair) = setup();
+        // Rinnovo dell'host: la sessione attiva viene revocata.
+        let _ = reg
+            .register_or_refresh(
+                token(2),
+                DeviceType::PcHost,
+                addr(2000),
+                lan(2000),
+                PASS_OPEN,
+            )
+            .unwrap();
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+        // Rinnovo del controller con nuovo indirizzo: resta revocata.
+        let _ = reg
+            .register_or_refresh(
+                token(1),
+                DeviceType::PcController,
+                addr(1001),
+                lan(1001),
+                PASS_OPEN,
+            )
+            .unwrap();
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1001)),
+            RelayCheck::Rejected
+        );
+    }
+
+    #[test]
+    fn test_evict_expired_revokes_sessions() {
+        let (mut reg, src, dst, pair) = setup();
+        expire_peer(&mut reg, dst);
+        let expired = reg.evict_expired();
+        assert_eq!(expired, vec![dst]);
+        assert_eq!(
+            reg.verify_relay_data(src, dst, pair.session_id, addr(1000)),
+            RelayCheck::Rejected
+        );
+    }
 }

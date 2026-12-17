@@ -2,11 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-/// Costanti Protocollo RV v1 (Rendez-Vous + Trasporto KCP VP9/AV1)
+/// Costanti Protocollo RV v2 (Rendez-Vous + Trasporto KCP VP9/AV1)
+/// v0x02 aggiunge session_id a PunchInit, RelayOpenReq, RelayOpenAck,
+/// RelayKcpData e DisconnectNotify. Accetta in lettura anche v0x01.
 class RvProtocol {
   static const int magic0 = 0x52; // 'R'
   static const int magic1 = 0x56; // 'V'
-  static const int version = 0x01;
+  static const int version = 0x02;
+  static const int legacyVersion = 0x01;
 
   // Opcode Rendez-Vous (UDP Signaling & Relay)
   static const int opRegisterReq = 0x01;
@@ -28,6 +31,14 @@ class RvProtocol {
   static const int deviceMobileController = 0x02;
   static const int devicePcController = 0x03;
   static const int deviceHybridDesktop = 0x04;
+  static const int devicePhoneHost = 0x05;
+
+  // Codici errore ConnectErr
+  static const int errPeerOffline = 1;
+  static const int errWrongPassword = 2;
+  static const int errUnauthorized = 3;
+  static const int errSelfConnect = 4;
+  static const int errUpdateRequired = 5;
 
   // Punch Roles
   static const int roleHost = 0x01;
@@ -83,7 +94,7 @@ class RvProtocol {
     return data.length >= 4 &&
         data[0] == magic0 &&
         data[1] == magic1 &&
-        data[2] == version;
+        (data[2] == version || data[2] == legacyVersion);
   }
 
   static String formatDeviceId(int id) {
@@ -153,12 +164,14 @@ class RvProtocol {
     return bd.buffer.asUint8List();
   }
 
+  /// 0x08 v2: [source_id:4][target_id:4][conv_id:4][session_id:4] (16B payload)
   static Uint8List encodeRelayOpenReq({
     required int sourceId,
     required int targetId,
     required int convId,
+    required int sessionId,
   }) {
-    final bd = ByteData(16);
+    final bd = ByteData(20);
     bd.setUint8(0, magic0);
     bd.setUint8(1, magic1);
     bd.setUint8(2, version);
@@ -166,15 +179,18 @@ class RvProtocol {
     bd.setUint32(4, sourceId, Endian.big);
     bd.setUint32(8, targetId, Endian.big);
     bd.setUint32(12, convId, Endian.big);
+    bd.setUint32(16, sessionId, Endian.big);
     return bd.buffer.asUint8List();
   }
 
+  /// 0x10 v2: [source_id:4][target_id:4][session_id:4][kcp_frame...]
   static Uint8List encodeRelayKcpData({
     required int sourceId,
     required int targetId,
+    required int sessionId,
     required Uint8List kcpFrame,
   }) {
-    final out = Uint8List(12 + kcpFrame.length);
+    final out = Uint8List(16 + kcpFrame.length);
     final bd = ByteData.sublistView(out);
     bd.setUint8(0, magic0);
     bd.setUint8(1, magic1);
@@ -182,21 +198,25 @@ class RvProtocol {
     bd.setUint8(3, opRelayKcpData);
     bd.setUint32(4, sourceId, Endian.big);
     bd.setUint32(8, targetId, Endian.big);
-    out.setRange(12, out.length, kcpFrame);
+    bd.setUint32(12, sessionId, Endian.big);
+    out.setRange(16, out.length, kcpFrame);
     return out;
   }
 
+  /// 0x11 v2: [source_id:4][target_id:4][session_id:4] (12B payload)
   static Uint8List encodeDisconnectNotify({
     required int sourceId,
     required int targetId,
+    required int sessionId,
   }) {
-    final bd = ByteData(12);
+    final bd = ByteData(16);
     bd.setUint8(0, magic0);
     bd.setUint8(1, magic1);
     bd.setUint8(2, version);
     bd.setUint8(3, opDisconnectNotify);
     bd.setUint32(4, sourceId, Endian.big);
     bd.setUint32(8, targetId, Endian.big);
+    bd.setUint32(12, sessionId, Endian.big);
     return bd.buffer.asUint8List();
   }
 
@@ -374,6 +394,7 @@ class RvProtocol {
 
   static RvParsedPacket? parse(Uint8List data) {
     if (!isRvPacket(data)) return null;
+    final legacy = data[2] == legacyVersion;
     final opcode = data[3];
     final bd = ByteData.sublistView(data);
 
@@ -395,7 +416,9 @@ class RvProtocol {
         );
 
       case opPunchInit:
-        if (data.length < 25) return null;
+        // v1: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][role:1]
+        // v2: come v1 + [session_id:4] prima di role (25B payload)
+        if (data.length < (legacy ? 25 : 29)) return null;
         return PunchInitPacket(
           peerId: bd.getUint32(4, Endian.big),
           peerPublicIp: _bytesToIpv4(data, 8),
@@ -403,30 +426,40 @@ class RvProtocol {
           peerLanIp: _bytesToIpv4(data, 14),
           peerLanPort: bd.getUint16(18, Endian.big),
           convId: bd.getUint32(20, Endian.big),
-          role: bd.getUint8(24),
+          sessionId: legacy ? 0 : bd.getUint32(24, Endian.big),
+          role: bd.getUint8(legacy ? 24 : 28),
         );
 
       case opRelayOpenAck:
-        if (data.length < 13) return null;
+        // v1: [peer_id:4][conv_id:4][status:1]
+        // v2: [peer_id:4][conv_id:4][session_id:4][status:1]
+        if (data.length < (legacy ? 13 : 17)) return null;
         return RelayOpenAckPacket(
           peerId: bd.getUint32(4, Endian.big),
           convId: bd.getUint32(8, Endian.big),
-          status: bd.getUint8(12),
+          sessionId: legacy ? 0 : bd.getUint32(12, Endian.big),
+          status: bd.getUint8(legacy ? 12 : 16),
         );
 
       case opRelayKcpData:
-        if (data.length < 13) return null;
+        // v1: [source_id:4][target_id:4][kcp_frame...]
+        // v2: [source_id:4][target_id:4][session_id:4][kcp_frame...]
+        if (data.length < (legacy ? 13 : 17)) return null;
         return RelayKcpDataPacket(
           sourceId: bd.getUint32(4, Endian.big),
           targetId: bd.getUint32(8, Endian.big),
-          kcpFrame: Uint8List.sublistView(data, 12),
+          sessionId: legacy ? 0 : bd.getUint32(12, Endian.big),
+          kcpFrame: Uint8List.sublistView(data, legacy ? 12 : 16),
         );
 
       case opDisconnectNotify:
-        if (data.length < 12) return null;
+        // v1: [source_id:4][target_id:4]
+        // v2: [source_id:4][target_id:4][session_id:4]
+        if (data.length < (legacy ? 12 : 16)) return null;
         return DisconnectNotifyPacket(
           sourceId: bd.getUint32(4, Endian.big),
           targetId: bd.getUint32(8, Endian.big),
+          sessionId: legacy ? 0 : bd.getUint32(12, Endian.big),
         );
 
       case opConnectErr:
@@ -476,6 +509,7 @@ class PunchInitPacket extends RvParsedPacket {
   final InternetAddress peerLanIp;
   final int peerLanPort;
   final int convId;
+  final int sessionId;
   final int role;
 
   PunchInitPacket({
@@ -485,6 +519,7 @@ class PunchInitPacket extends RvParsedPacket {
     required this.peerLanIp,
     required this.peerLanPort,
     required this.convId,
+    required this.sessionId,
     required this.role,
   });
 }
@@ -492,11 +527,13 @@ class PunchInitPacket extends RvParsedPacket {
 class RelayOpenAckPacket extends RvParsedPacket {
   final int peerId;
   final int convId;
+  final int sessionId;
   final int status;
 
   RelayOpenAckPacket({
     required this.peerId,
     required this.convId,
+    required this.sessionId,
     required this.status,
   });
 }
@@ -504,11 +541,13 @@ class RelayOpenAckPacket extends RvParsedPacket {
 class RelayKcpDataPacket extends RvParsedPacket {
   final int sourceId;
   final int targetId;
+  final int sessionId;
   final Uint8List kcpFrame;
 
   RelayKcpDataPacket({
     required this.sourceId,
     required this.targetId,
+    required this.sessionId,
     required this.kcpFrame,
   });
 }
@@ -516,8 +555,13 @@ class RelayKcpDataPacket extends RvParsedPacket {
 class DisconnectNotifyPacket extends RvParsedPacket {
   final int sourceId;
   final int targetId;
+  final int sessionId;
 
-  DisconnectNotifyPacket({required this.sourceId, required this.targetId});
+  DisconnectNotifyPacket({
+    required this.sourceId,
+    required this.targetId,
+    required this.sessionId,
+  });
 }
 
 class ConnectErrPacket extends RvParsedPacket {

@@ -9,7 +9,7 @@ Regola di questo file: si annota solo cio che e stato eseguito o letto; le voci 
 | Fase | Stato | Note |
 |---|---|---|
 | 1. Ambiente ripetibile | fatto | vedi sotto |
-| 2. Revoca relay | in corso | vedi sotto |
+| 2. Revoca relay | fatto nei test | vedi sotto; manca prova reale end-to-end |
 | 3. Installazione, firma, versionamento | da fare | |
 | 4. Consenso e canale protetto | solo progetto | richiede accordo design e revisione indipendente |
 | 5. Video, codec, diagnosi | da fare | |
@@ -76,4 +76,23 @@ Regola di questo file: si annota solo cio che e stato eseguito o letto; le voci 
 Tutti i test Rust verdi. Dopo la revoca nessun dato della vecchia sessione raggiunge il destinatario. La nuova sessione funziona anche con notifiche fuori ordine.
 
 ### Lavoro svolto
-- (in corso)
+- `rendezvous_server/src/protocol.rs`: versione 0x02 (`PROTOCOL_VERSION 0x02`, `LEGACY_PROTOCOL_VERSION 0x01`), `parse_packet_versioned`, `parse_packet` solo per test, `encode_packet` v2, `encode_packet_version`, `ConnectErrCode::UpdateRequired = 5`. Identita di sessione (`session_id` 4 byte) nei payload: `PunchInit` 25 byte (con `role` Host/Client), `RelayOpenReq` 16 byte, `RelayOpenAck` 13 byte, `RelayKcpData` 12 byte + dati, `DisconnectNotify` 12 byte. I layout v1 si leggono in legacy con `session_id = 0`.
+- `rendezvous_server/src/registry.rs`: separata la creazione del permesso (`initiate_connection`, solo a connessione accettata) dalla verifica (`verify_relay_open`, `verify_relay_data`, `verify_relay`) che controlla associazione valida in entrambe le direzioni, peer attivi, mittente coerente e sessione corrente; `conv_id` non usato per autorizzare. Tombstone delle sessioni chiuse: `AlreadyClosed` se mai esistita o `session_id` 0, `Rejected` se chiusa o dati incoerenti, `Authorized` aggiorna solo `last_seen`. `close_session` centralizzata e idempotente: controlla richiedente e addr, revoca entrambi i lati, restituisce `Closed { target_sock }` con `None` se il peer e scaduto. `register_or_refresh` ed `evict_expired` revocano le sessioni. I dati rifiutati non rinnovano `last_seen`.
+- `rendezvous_server/src/main.rs`: `ConnectReq` in v1 riceve `ConnectErr { UpdateRequired }`, log `[UPDATE_REQUIRED]`, `dropped_packets += 1`. `RelayOpenReq` autorizzato: `RelayOpenAck` 0 al richiedente (versione di ingresso) e al target (versione 0x02); rifiutato: ack 1 al richiedente, niente inoltro; `AlreadyClosed`: nessun invio. `RelayKcpData` autorizzato: inoltro e contatori aggiornati; rifiutato o chiuso: nessun inoltro. `DisconnectNotify`: inoltro v2 solo se `Closed { Some }`, nessun invio se `Closed { None }` o `AlreadyClosed`, drop se `Rejected`.
+- `rendezvous_server/src/main.rs` test `test_full_rendezvous_punch_relay_and_disconnect`: asserzione esistente conservata (`dropped_packets + 1`); aggiunta verifica sul destinatario con timeout limitato (150 ms) piu controllo che `tx_packets`, `relayed_kcp_packets` e `relayed_kcp_bytes` restino invariati; disconnessione duplicata senza inoltro e senza drop; nuova connessione con `session_id` diverso; dati e `RelayOpenReq` della vecchia sessione scartati e contati (ack 1, nessun invio al target); nuovo `RelayKcpData` inoltrato con il nuovo `session_id`. Nuovo test `test_legacy_connect_requires_update`.
+- Test registro in `registry.rs` (12, senza rete): chiusura duplicata/idempotente, peer scaduto senza target, richiedente o addr errati rifiutati, `session_id` 0, tombstone, seconda connessione che revoca la prima, riconnessione dopo chiusura con coppia invertita, `conv_id`/coppia/mittente errati, mittente o target non attivo, dati rifiutati che non rinnovano `last_seen`, nuova registrazione e scadenza che revocano le sessioni.
+- `pc_host_app/lib/protocol/rv_protocol.dart` e `mobile_controller_app/lib/protocol/rv_protocol.dart`: `version = 0x02`, `legacyVersion = 0x01`, `errUpdateRequired = 5`, `roleHost`/`roleClient`, `sessionId` in `encodeRelayOpenReq`, `encodeRelayKcpData`, `encodeDisconnectNotify` e nella decodifica di `RelayOpenAck`, `RelayKcpData`, `DisconnectNotify`, `PunchInit`.
+- `pc_host_app/lib/services/host_session_controller.dart`, `pc_host_app/lib/services/pc_controller_service.dart`, `mobile_controller_app/lib/services/controller_session_service.dart`, `mobile_controller_app/lib/services/phone_host_service.dart`: chiusura idempotente con guardia `hadSession`, `DisconnectNotify` inviato solo con sessione valida e con `sessionId`, eventi tardivi ignorati, `PunchInit` con `sessionId == 0` registrato come peer non aggiornato senza aprire sessione, deduplicazione che include `sessionId`, sessione diversa che chiude la precedente senza notifica remota (`notifyRemote: false`).
+- `mobile_controller_app/test/widget_test.dart`: aspettative della versione aggiornate da 0x01 fisso a `RvProtocol.version` (0x02).
+
+### Risultati
+- `cargo test --locked`: 21/21 passati (protocol 4, registry 12, main 5).
+- `cargo fmt --check` e `cargo clippy --locked --all-targets -- -D warnings`: puliti.
+- `pc_host_app`: `flutter analyze --no-pub` 0 problemi; `flutter test --no-pub` 11/11 passati.
+- `mobile_controller_app`: primo `flutter test --no-pub` 2 test falliti per header 0x01 fisso nel test; dopo l'aggiornamento a `RvProtocol.version`: `flutter analyze --no-pub` 0 problemi, `flutter test --no-pub` 11/11 passati.
+
+### Non verificato
+- Prova reale end-to-end con revoca e nuova sessione su rete o su dispositivi fisici.
+- Compatibilita con client vecchi reali (testata solo con pacchetti v1 costruiti nei test).
+- Notifiche fuori ordine provate solo nel registro e nei test loopback, non su rete reale.
+- CI GitHub non eseguita.
