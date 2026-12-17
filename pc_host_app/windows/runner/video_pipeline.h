@@ -80,9 +80,9 @@ class VideoPipeline {
   // passo (telefono lento o emulatore). 0 = nessun tetto.
   void SetFpsCap(int fps) { fps_cap_ = fps > 0 ? fps : 0; }
 
-  // Cambio del frame rate richiesto dall'app senza riavviare l'encoder:
-  // ffmpeg accetta un input più lento senza problemi, mentre un riavvio
-  // costava un keyframe e ~40 ms di video fermo.
+  // Cambio del frame rate richiesto dall'app. Se differisce da quello con cui
+  // è avviato l'encoder, il thread lettore lo riavvia: SPS, rate control e GOP
+  // devono restare allineati ai frame reali (con -r vecchio non lo erano).
   void SetTargetFps(int fps) { requested_fps_ = fps > 0 ? fps : 0; }
 
   // Un keyframe 1080p è un burst noto e più grande dei P-frame: il controllo
@@ -260,6 +260,8 @@ class VideoPipeline {
   // cambia risoluzione la pipe va riavviata con le nuove dimensioni.
   std::atomic<int> encoder_pipe_w_{0};
   std::atomic<int> encoder_pipe_h_{0};
+  // Frame rate passato a ffmpeg con -r all'avvio dell'encoder in esecuzione.
+  std::atomic<int> encoder_fps_{0};
   // Protegge solo lo scambio del puntatore a stdin_pipe_ (nessuna attesa
   // bloccante sotto lock).
   std::mutex stdin_mutex_;

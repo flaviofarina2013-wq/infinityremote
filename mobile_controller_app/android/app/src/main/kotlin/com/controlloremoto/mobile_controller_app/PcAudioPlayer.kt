@@ -121,7 +121,13 @@ class PcAudioPlayer {
         if (header <= 0 || adts.size <= header) return
         val index = codec.dequeueInputBuffer(10_000)
         if (index < 0) return
-        val buffer = codec.getInputBuffer(index) ?: return
+        val buffer = codec.getInputBuffer(index)
+        if (buffer == null) {
+            // L'indice va sempre restituito al codec, altrimenti i buffer di
+            // ingresso si esauriscono e l'audio si blocca.
+            codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
+            return
+        }
         buffer.clear()
         buffer.put(adts, header, adts.size - header)
         codec.queueInputBuffer(index, 0, adts.size - header, ptsUs, 0)

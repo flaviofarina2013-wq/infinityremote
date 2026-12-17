@@ -248,9 +248,14 @@ impl PeerRegistry {
         };
 
         let need_auth = {
-            let src = self.online_peers.get(&source_id)?;
+            let src = self.online_peers.get_mut(&source_id)?;
             if src.public_addr != src_addr {
-                return None;
+                // NAT rebinding (es. telefono da Wi-Fi a LTE): il client ha
+                // cambiato indirizzo e il suo heartbeat può arrivare fino a
+                // 18 s dopo. Aggiorniamo qui l'indirizzo, come fa heartbeat(),
+                // così il relay non resta muto fino al battito successivo.
+                src.public_addr = src_addr;
+                src.public_v4 = to_socket_v4(src_addr);
             }
             !src.authorized_peers.contains(&target_id)
         };

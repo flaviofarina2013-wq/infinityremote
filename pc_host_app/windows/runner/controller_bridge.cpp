@@ -837,8 +837,10 @@ void ControllerBridge::VideoWriterLoop() {
       video_queue_.pop_front();
     }
     if (!video_stdin_) {
-      // Decoder morto: azzero il flag così il prossimo frame lo riavvia.
-      if (video_hw_accel_ && decoded_frames_.load() == 0) {
+      // Decoder morto: azzero il flag così il prossimo frame lo riavvia. Se lo
+      // stop è stato chiesto da StopVideoDecoder (video_running_ già falso)
+      // non è un guasto e non si disattiva l'hardware.
+      if (video_hw_accel_ && video_running_.load()) {
         video_hw_disabled_ = true;
         fprintf(stderr, "[CTRL] decoder hardware non disponibile: uso software\n");
       }
@@ -860,7 +862,7 @@ void ControllerBridge::VideoWriterLoop() {
       offset += written;
     }
     if (failed) {
-      if (video_hw_accel_ && decoded_frames_.load() == 0) {
+      if (video_hw_accel_ && video_running_.load()) {
         video_hw_disabled_ = true;
         fprintf(stderr, "[CTRL] decoder hardware non disponibile: uso software\n");
       }
@@ -880,19 +882,20 @@ void ControllerBridge::VideoReaderLoop() {
     return;
   }
   std::vector<uint8_t> chunk(1 << 18);
-  bool got_frame = false;
   bool decoder_died = false;
   while (video_running_.load()) {
     DWORD read = 0;
     if (!video_stdout_) {
-      decoder_died = true;
+      if (video_running_.load()) decoder_died = true;
       video_running_ = false;
       break;
     }
     if (!ReadFile(video_stdout_, chunk.data(), static_cast<DWORD>(chunk.size()),
                   &read, nullptr) ||
         read == 0) {
-      decoder_died = true;
+      // Se lo stop è stato chiesto da StopVideoDecoder (video_running_ già
+      // falso) non è un guasto del decoder.
+      if (video_running_.load()) decoder_died = true;
       video_running_ = false;
       break;
     }
@@ -912,16 +915,15 @@ void ControllerBridge::VideoReaderLoop() {
       frame_h_ = fh;
     }
     decoded_frames_++;
-    got_frame = true;
     video_accum_.erase(video_accum_.begin(),
                        video_accum_.begin() + complete * frame_bytes);
     if (overlay_ && IsWindow(overlay_)) {
       PostMessage(overlay_, kMsgRedraw, 0, 0);
     }
   }
-  // Decoder hardware morto senza decodificare nulla: dal prossimo keyframe
-  // (il controller lo richiede da solo) si usa il decoder software.
-  if (!got_frame && decoder_died && video_hw_accel_) {
+  // Decoder hardware morto (anche dopo aver decodificato qualche frame): dal
+  // prossimo keyframe (il controller lo richiede da solo) si usa il software.
+  if (decoder_died && video_hw_accel_) {
     video_hw_disabled_ = true;
     fprintf(stderr, "[CTRL] decoder hardware non disponibile: uso software\n");
   }

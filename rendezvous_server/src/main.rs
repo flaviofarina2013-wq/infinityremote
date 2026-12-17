@@ -366,7 +366,7 @@ fn handle_datagram(
             } else {
                 stats.dropped_packets += 1;
                 println!(
-                    "[RELAY_REJECT] {} -> {} (ConvID={}) da {}: peer offline o addr non corrispondente",
+                    "[RELAY_REJECT] {} -> {} (ConvID={}) da {}: peer offline o sorgente non registrato",
                     format_device_id(source_id),
                     format_device_id(target_id),
                     conv_id,

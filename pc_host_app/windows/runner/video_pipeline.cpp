@@ -731,6 +731,9 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
   StopEncoder();
 
+  // Un solo valore per tutto il comando: -r, GOP e log devono usare lo stesso
+  // frame rate anche se la cattura lo cambia in questo momento.
+  const int enc_fps = fps_.load();
   const std::wstring ffmpeg = Utf8ToWstring(ffmpeg_path_);
   if (ffmpeg.empty()) {
     if (error) *error = "ffmpeg non trovato";
@@ -765,7 +768,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
                      L"\" -hide_banner -loglevel error -f rawvideo -pix_fmt "
                      L"bgra -s " + std::to_wstring(pipe_w_) + L"x" +
                      std::to_wstring(pipe_h_) + L" -r " +
-                     std::to_wstring(fps_) + L" -i pipe:0";
+                     std::to_wstring(enc_fps) + L" -i pipe:0";
 
   const HwEncoder enc = CurrentEncoder();
   // Solo AMF accetta direttamente il frame BGRA e converte in NV12 da solo.
@@ -794,7 +797,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   // GOP 8 s (era 2 s): il keyframe periodico è un picco di banda che su una
   // rete lenta produce uno scatto. Il recupero vero lo fa la PLI del telefono
   // (encoder riavviato in ~40 ms); il GOP resta solo come rete di sicurezza.
-  const int gop = std::max(60, fps_ * 8);
+  const int gop = std::max(60, enc_fps * 8);
 
   auto rate_args = [&](int bufsize) {
     return L" -b:v " + std::to_wstring(br) + L"k -minrate " +
@@ -931,6 +934,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   stdout_r_ = out_r;
   encoder_pipe_w_ = pipe_w_;
   encoder_pipe_h_ = pipe_h_;
+  encoder_fps_ = enc_fps;
   encoder_output_seen_ = false;
   const int64_t now_ms = static_cast<int64_t>(GetTickCount64());
   encoder_start_ms_ = now_ms;
@@ -938,7 +942,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   last_output_ms_ = now_ms;
   encoder_alive_ = true;
   fprintf(stderr, "[PIPE] encoder %s avviato (%dx%d, %d kbps, %d fps)\n",
-          EncoderName(enc), pipe_w_, pipe_h_, br, fps_.load());
+          EncoderName(enc), pipe_w_, pipe_h_, br, enc_fps);
   return true;
 }
 
@@ -1339,8 +1343,10 @@ void VideoPipeline::CaptureLoop() {
       continue;
     }
 
-    // Nuovo frame rate richiesto dall'app: si cambia solo il ritmo di
-    // alimentazione, senza riavviare l'encoder (niente keyframe forzato).
+    // Nuovo frame rate richiesto dall'app: si aggiorna il ritmo di
+    // alimentazione. Se è diverso da quello dell'encoder in esecuzione, il
+    // thread lettore lo riavvia con il nuovo -r: altrimenti SPS, rate
+    // control e GOP restano tarati sul vecchio frame rate.
     const int requested_fps = requested_fps_.exchange(0);
     if (requested_fps > 0) {
       int capped_fps = std::max(5, std::min(requested_fps, 120));
@@ -1348,6 +1354,9 @@ void VideoPipeline::CaptureLoop() {
       fps_ = capped_fps;
       if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
       next_allowed = std::chrono::steady_clock::now();
+      if (encoder_fps_.load() != capped_fps && !restart_requested_.load()) {
+        restart_requested_ = true;
+      }
     }
 
     // Un nuovo bitrate chiesto dall'app (o dallo slider) arriva da un altro
@@ -1840,11 +1849,13 @@ bool VideoPipeline::ParseAnnexB(std::vector<uint8_t>& buffer, int& emitted,
 
     // AMF emette SPS/PPS solo all'inizio del flusso: li anteponiamo a ogni
     // keyframe, altrimenti il telefono non riesce a decodificare dopo una
-    // riconfigurazione o un keyframe perso.
-    if (key && !parameter_sets_.empty() &&
-        !(payload.size() >= parameter_sets_.size() &&
-          std::equal(parameter_sets_.begin(), parameter_sets_.end(),
-                     payload.begin()))) {
+    // riconfigurazione o un keyframe perso. Se l'encoder li ripete già nel
+    // keyframe (dopo l'AUD) non si duplicano.
+    const bool has_parameter_sets =
+        !parameter_sets_.empty() &&
+        std::search(payload.begin(), payload.end(), parameter_sets_.begin(),
+                    parameter_sets_.end()) != payload.end();
+    if (key && !parameter_sets_.empty() && !has_parameter_sets) {
       std::vector<uint8_t> with_ps;
       with_ps.reserve(parameter_sets_.size() + payload.size());
       with_ps.insert(with_ps.end(), parameter_sets_.begin(),

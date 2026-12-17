@@ -51,6 +51,9 @@ class MainActivity : FlutterActivity() {
     private var currentWidth: Int = 0
     private var currentHeight: Int = 0
     private var lastCsd: List<ByteArray>? = null
+    // Un decoder appena creato (anche dopo il ritorno della surface) può
+    // partire solo da un keyframe.
+    private var needsKeyframe: Boolean = true
     private val bufferInfo = MediaCodec.BufferInfo()
     private val codecLock = Any()
     private var pendingProjectionResult: MethodChannel.Result? = null
@@ -434,17 +437,18 @@ class MainActivity : FlutterActivity() {
 
         synchronized(codecLock) {
             try {
-                if (mediaCodec == null || codecType != currentCodecType ||
+                val decoderNeedsReconfigure = mediaCodec == null ||
+                    codecType != currentCodecType ||
                     (width > 0 && height > 0 && (width != currentWidth || height != currentHeight))
-                ) {
-                    // Il decoder si riconfigura SOLO su un keyframe: con un
-                    // P-frame (es. cambio codec/risoluzione) per H.264/H.265
-                    // mancherebbero SPS/PPS e MediaCodec fallirebbe o
-                    // mostrerebbe nero/verde. Dart resta in attesa di IDR.
-                    if (!isKeyframe) {
-                        result.success(0)
-                        return
-                    }
+                if (!isKeyframe && (decoderNeedsReconfigure || needsKeyframe)) {
+                    // Decoder nuovo o riconfigurato: un P-frame non è
+                    // decodificabile (mancano i riferimenti, e per AVC/HEVC
+                    // anche SPS/PPS). -1 dice a Dart di attendere un IDR e
+                    // chiedere subito una PLI.
+                    result.success(-1)
+                    return
+                }
+                if (decoderNeedsReconfigure) {
                     // Per AVC/HEVC MediaCodec pretende i parametri di
                     // configurazione: li estraiamo dal keyframe. Se il
                     // keyframe non li ripete si riusano quelli dell'ultimo
@@ -460,7 +464,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 val codec = mediaCodec ?: run {
-                    result.success(false)
+                    result.success(-1)
                     return
                 }
 
@@ -480,12 +484,16 @@ class MainActivity : FlutterActivity() {
                             inputBuffer.put(payload)
                             val flags = if (isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             codec.queueInputBuffer(inputIndex, 0, payload.size, ptsUs, flags)
+                            if (isKeyframe) needsKeyframe = false
                         } else {
                             inputDropped = true
                             codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
                         }
                     } else {
+                        // L'indice va sempre restituito al codec, altrimenti i
+                        // buffer di ingresso si esauriscono e il decoder si blocca.
                         inputDropped = true
+                        codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
                     }
                 } else {
                     inputDropped = true
@@ -549,6 +557,7 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
         }
         mediaCodec = null
+        needsKeyframe = true
         // currentCodecType/Width/Height e lastCsd restano: onSurfaceAvailable
         // li usa per ricreare il decoder quando la surface torna disponibile.
     }

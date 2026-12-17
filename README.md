@@ -12,8 +12,8 @@ Il protocollo binario è descritto in [PROTOCOL.md](PROTOCOL.md).
 
 ## Download (GitHub Releases)
 
-- **PC Windows**: [InfinityRemote-PC-Setup-1.9.2.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.2/InfinityRemote-PC-Setup-1.9.2.exe) — setup unico con App PC Host e Server Rendez-vous.
-- **Telefono Android**: [InfinityRemote-Telefono-1.9.2.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.2/InfinityRemote-Telefono-1.9.2.apk)
+- **PC Windows**: [InfinityRemote-PC-Setup-1.9.3.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe) — setup unico con App PC Host e Server Rendez-vous.
+- **Telefono Android**: [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk)
 - Tutte le release: https://github.com/flaviofarina2013-wq/infinityremote/releases
 
 Dopo il setup, avvia prima **Server Rendez-vous** e poi **InfinityRemote PC (Host)** dal menu Start.
@@ -40,7 +40,7 @@ Dopo il setup, avvia prima **Server Rendez-vous** e poi **InfinityRemote PC (Hos
 
 3. **Installa e avvia l'app Telefono**:
    ```powershell
-   adb install -r InfinityRemote-Telefono-1.9.2.apk
+   adb install -r InfinityRemote-Telefono-1.9.3.apk
    ```
    Alla prima registrazione l'app cerca il server in broadcast sulla LAN.
    Inserisci l'ID del PC (e la password) e premi **CONNETTI AL PC**.

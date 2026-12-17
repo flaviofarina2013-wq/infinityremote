@@ -2,7 +2,7 @@
 ; Compilare con ISCC.exe (Inno Setup 6). Definire HostDir, ServerExe e OutDir se serve.
 
 #ifndef AppVersion
-  #define AppVersion "1.9.2"
+  #define AppVersion "1.9.3"
 #endif
 #ifndef HostDir
   #define HostDir "..\pc_host_app\build\windows\x64\runner\Release"

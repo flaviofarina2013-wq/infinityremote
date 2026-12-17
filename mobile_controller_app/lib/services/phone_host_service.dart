@@ -390,16 +390,18 @@ class PhoneHostService extends ChangeNotifier {
           break;
 
         case RelayOpenAckPacket relayAck:
-          if (relayAck.status == 0 && relayAck.peerId == remotePeerId) {
+          // Solo durante l'aggancio: un ack tardivo non deve spostare sul
+          // relay una sessione P2P già attiva.
+          if (relayAck.status == 0 &&
+              relayAck.peerId == remotePeerId &&
+              state == PhoneHostState.punching) {
             _useRelay = true;
-            if (!isSessionConnected) {
-              state = PhoneHostState.connectedRelay;
-              addLog(
-                'Canale KCP Relay attivato con ${RvProtocol.formatDeviceId(relayAck.peerId)}',
-              );
-              _onSessionEstablished();
-              notifyListeners();
-            }
+            state = PhoneHostState.connectedRelay;
+            addLog(
+              'Canale KCP Relay attivato con ${RvProtocol.formatDeviceId(relayAck.peerId)}',
+            );
+            _onSessionEstablished();
+            notifyListeners();
           }
           break;
 
@@ -417,7 +419,11 @@ class PhoneHostService extends ChangeNotifier {
           break;
 
         case DisconnectNotifyPacket disc:
-          if (disc.sourceId == remotePeerId) {
+          // Un notify rimasto in volo da una sessione precedente non deve
+          // chiudere l'aggancio in corso.
+          if (disc.sourceId == remotePeerId &&
+              _kcp != null &&
+              state != PhoneHostState.punching) {
             addLog(
               'Il controller ${RvProtocol.formatDeviceId(disc.sourceId)} ha chiuso la sessione.',
             );
@@ -437,20 +443,23 @@ class PhoneHostService extends ChangeNotifier {
       final conv = bd.getUint32(0, Endian.little);
       if (conv == activeConvId) {
         _lastPeerKcpAt = DateTime.now();
-        _peerDirectIp = dg.address;
-        _peerDirectPort = dg.port;
-        _useRelay = false;
-        final isLan = _isPrivateIp(dg.address.address);
-        final targetState = isLan
-            ? PhoneHostState.connectedP2pLan
-            : PhoneHostState.connectedP2pWan;
-        if (state != targetState) {
-          state = targetState;
-          addLog(
-            'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN Hole-Punch"}) con ${dg.address.address}:${dg.port}',
-          );
-          _onSessionEstablished();
-          notifyListeners();
+        // Se il relay è attivo non si torna al diretto: il cambio continuo
+        // tra i due canali faceva perdere pacchetti e riavviava lo stream.
+        if (!_useRelay) {
+          _peerDirectIp = dg.address;
+          _peerDirectPort = dg.port;
+          final isLan = _isPrivateIp(dg.address.address);
+          final targetState = isLan
+              ? PhoneHostState.connectedP2pLan
+              : PhoneHostState.connectedP2pWan;
+          if (state != targetState) {
+            state = targetState;
+            addLog(
+              'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN Hole-Punch"}) con ${dg.address.address}:${dg.port}',
+            );
+            _onSessionEstablished();
+            notifyListeners();
+          }
         }
         _kcp?.input(data);
       }
@@ -469,6 +478,14 @@ class PhoneHostService extends ChangeNotifier {
   }
 
   void _onPunchInit(PunchInitPacket punch) {
+    // PUNCH ripetuto per la stessa sessione: non chiudere e ricreare il
+    // tunnel, altrimenti il video si apre e si chiude in continuazione.
+    if (punch.convId == activeConvId &&
+        punch.peerId == remotePeerId &&
+        _kcp != null &&
+        state != PhoneHostState.offline) {
+      return;
+    }
     if (_kcp != null) _closePeerSession(notifyRemote: false);
     remotePeerId = punch.peerId;
     activeConvId = punch.convId;

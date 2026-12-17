@@ -19,7 +19,7 @@ adb install -r build\app\outputs\flutter-apk\app-release.apk
 ```
 
 In alternativa usa l'APK già pronta nella radice del progetto:
-`InfinityRemote-Telefono-1.9.2.apk`.
+`InfinityRemote-Telefono-1.9.3.apk`.
 
 ## Uso
 

@@ -668,6 +668,7 @@ class ControllerSessionService extends ChangeNotifier {
     _connectTimeoutTimer = null;
     _punchTimer?.cancel();
     _punchTimer = null;
+    _kcp?.dispose();
     _kcp = null;
     targetHostId = null;
     activeConvId = null;
@@ -850,6 +851,7 @@ class ControllerSessionService extends ChangeNotifier {
     // Nuova sessione (o riaggancio): si azzera lo stato video della vecchia.
     _connectTimeoutTimer?.cancel();
     _connectTimeoutTimer = null;
+    _kcp?.dispose();
     _kcp = null;
     _sessionStarted = false;
     _decodeQueue.clear();
@@ -1445,6 +1447,7 @@ class ControllerSessionService extends ChangeNotifier {
       _sendQueue!.send(disc, _resolvedServerIp!, serverPort);
     }
 
+    _kcp?.dispose();
     _kcp = null;
     _sessionStarted = false;
     _decodeQueue.clear();
