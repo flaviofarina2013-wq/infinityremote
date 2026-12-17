@@ -12,8 +12,14 @@ Il protocollo binario è descritto in [PROTOCOL.md](PROTOCOL.md).
 
 ## Download (GitHub Releases)
 
+> **Beta**: la release `v1.9.3` e pubblicata come **pre-release** per provare
+> PC–PC, PC–telefono e telefono host. L'APK Android e firmato con la chiave
+> **debug** e serve solo per le prove (non e pubblicabile come release
+> ufficiale; vedi "Firma Android e release").
+
 - **PC Windows**: [InfinityRemote-PC-Setup-1.9.3.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe) — setup unico con App PC Host e Server Rendez-vous.
-- **Telefono Android**: [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk)
+- **PC portatile**: [InfinityRemote-PC-Portable-1.9.3.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip)
+- **Telefono Android (APK debug)**: [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk)
 - Tutte le release: https://github.com/flaviofarina2013-wq/infinityremote/releases
 
 Dopo il setup, avvia prima **Server Rendez-vous** e poi **InfinityRemote PC (Host)** dal menu Start.
@@ -60,6 +66,52 @@ corretto (e un pulsante per copiarlo).
 > e ne crea di nuovi al primo avvio. Dopo il primo rilascio firmato con la
 > chiave ufficiale, gli aggiornamenti successivi con la stessa chiave
 > conservano i dati senza disinstallare.
+
+## Provare PC–PC, telefono host e PC–telefono (beta)
+
+Tutti i dispositivi devono usare lo stesso Server Rendez-vous. Avvialo su
+un PC (es. PC A) e consenti UDP 21116 nel Firewall di Windows. Su ogni
+dispositivo diverso dal PC del server, nel campo server inserisci l'**IP LAN
+del PC del server** (es. `192.168.1.50`), non `127.0.0.1`. Se server e app
+girano sullo stesso PC, `127.0.0.1` va bene.
+
+Dove si inserisce il server:
+
+- App PC: pannello **Server rendez-vous e identita controller** (campi
+  `IP o dominio del server` e `Porta`), oppure avvio da riga di comando con
+  `--server IP[:porta]`.
+- App Telefono (modalita host): schermata **Telefono host**, campi server
+  (la porta predefinita e `21116`).
+
+### PC controlla PC
+
+1. **PC A (host)**: avvia Server Rendez-vous e l'app PC Host. Annota l'ID a
+   9 cifre e la password, se impostata.
+2. **PC B (controller)**: avvia l'app PC, premi **Controlla un dispositivo**,
+   inserisci l'ID e la password di PC A. Nel pannello server metti l'IP LAN
+   di PC A e la porta `21116`, poi premi **CONNETTI**.
+3. **Sullo stesso PC**: puoi aprire una seconda istanza in modalita
+   controller con:
+   ```powershell
+   .\pc_host_app.exe --control 123456789 --server 127.0.0.1:21116
+   ```
+   (lascia aperta la prima istanza come host).
+
+### PC controlla un telefono host
+
+1. **Telefono**: apri l'app e tocca l'icona telefono in alto a destra
+   (**Fai controllare questo telefono**). Nella schermata **Telefono host**
+   inserisci IP LAN del PC del server e porta, premi **AVVIA HOST**,
+   concedi la condivisione dello schermo e abilita l'accessibilita
+   `InfinityRemote input`. Annota l'ID a 9 cifre.
+2. **PC**: apri l'app PC in modalita controller (**Controlla un dispositivo**),
+   inserisci l'IP LAN del PC del server (o `127.0.0.1` se e lo stesso PC),
+   l'ID del telefono e premi **CONNETTI**.
+
+### Telefono controlla un PC
+
+Segui l'**Avvio rapido** qui sopra, ma nell'app Telefono inserisci l'IP LAN
+del PC del server se il server non e sul PC che vuoi controllare.
 
 ## Comandi sul telefono
 

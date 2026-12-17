@@ -156,3 +156,16 @@ Tutti i test Rust verdi. Dopo la revoca nessun dato della vecchia sessione raggi
 - Chiave ufficiale di distribuzione assente: `expected_certificate_sha256` resta `null`, firma ufficiale e release restano bloccate; hash ufficiali da aggiornare dopo la prima build firmata con la chiave ufficiale.
 - Disponibilita di Inno Setup su `windows-latest` non confermata.
 - Prova su dispositivo Android fisico non eseguita.
+
+## Pubblicazione beta su GitHub
+
+### Modifiche applicate
+- `README.md`: nota beta con APK debug e link a ZIP/Setup/APK; nuova sezione "Provare PC-PC, telefono host e PC-telefono (beta)" con IP LAN del server al posto di `127.0.0.1`, porta UDP 21116, passi PC-PC, seconda istanza `--control`, telefono host e telefono controller.
+
+### Risultati
+- `py -3 scripts/verify-release.py`: 66 controlli, 1 fallito (gate firma APK debug come previsto). Tutti gli altri controlli su manifest, hash, dimensioni, ZIP, Setup, APK e vc_redist passati.
+- Release GitHub `v1.9.3` (ID 486523155): rinominata `InfinityRemote v1.9.3 (beta)` e impostata come pre-release; asset presenti: ZIP 50024006 byte, Setup 38113034 byte, APK 50754526 byte.
+
+### Non verificato
+- Installazione dell'APK beta su telefono fisico e prova reale PC-PC / PC-telefono dopo la pubblicazione.
+- La release beta usa gli stessi binari 1.9.3 gia verificati, costruiti prima dei commit protocollo v0x02; il sorgente su `main` e piu recente dei binari.
