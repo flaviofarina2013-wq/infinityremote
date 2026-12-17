@@ -21,17 +21,34 @@ struct ServerConfig {
     db_path: PathBuf,
     stats_interval_secs: u64,
     /// Apre la porta UDP sul router (UPnP/NAT-PMP) per l'uso da fuori casa.
+    /// Predefinito: falso (modalità LAN, nessuna richiesta al router).
     auto_port_forward: bool,
     /// Porta pubblica sul router (default: la stessa di ascolto).
     external_port: u16,
-    /// Durata del mapping richiesto al router (0 = permanente).
+    /// Durata (finita) del mapping richiesto al router.
     upnp_lease_secs: u32,
     /// Gateway da usare per NAT-PMP (default: dedotto).
     gateway: Option<Ipv4Addr>,
 }
 
+/// Durata predefinita del mapping UPnP/NAT-PMP: 1 ora, rinnovata a metà.
+const DEFAULT_UPNP_LEASE_SECS: u32 = 3600;
+/// Durata minima accettata: un lease 0 (permanente) non è permesso.
+const MIN_UPNP_LEASE_SECS: u32 = 60;
+
 impl ServerConfig {
     fn from_args() -> Self {
+        match Self::from_args_with(env::args().skip(1).collect()) {
+            Ok(cfg) => cfg,
+            Err(msg) => {
+                eprintln!("ERRORE: {}", msg);
+                eprintln!("Usa --help per l'elenco delle opzioni.");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    fn from_args_with(args: Vec<String>) -> Result<Self, String> {
         let mut bind_ip = env::var("RENDEZVOUS_BIND").unwrap_or_else(|_| "0.0.0.0".to_string());
         let mut port: u16 = env::var("RENDEZVOUS_PORT")
             .ok()
@@ -49,12 +66,13 @@ impl ServerConfig {
             .map(PathBuf::from)
             .unwrap_or(default_db);
         let mut stats_interval_secs: u64 = 15;
-        let mut auto_port_forward = env::var("RENDEZVOUS_NO_UPNP").is_err();
+        // Predefinito: modalità LAN. La mappatura si attiva solo con --upnp.
+        let mut auto_port_forward = false;
         let mut external_port: Option<u16> = None;
-        let mut upnp_lease_secs: u32 = 0;
+        let mut upnp_lease_secs: u32 = DEFAULT_UPNP_LEASE_SECS;
         let mut gateway: Option<Ipv4Addr> = None;
 
-        let mut args = env::args().skip(1);
+        let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--bind" | "-b" => {
@@ -95,11 +113,19 @@ impl ServerConfig {
                     }
                 }
                 "--upnp-lease" => {
-                    if let Some(val) = args.next() {
-                        if let Ok(s) = val.parse::<u32>() {
-                            upnp_lease_secs = s;
-                        }
+                    let val = args
+                        .next()
+                        .ok_or_else(|| "--upnp-lease richiede un valore in secondi".to_string())?;
+                    let secs = val
+                        .parse::<u32>()
+                        .map_err(|_| format!("durata --upnp-lease non valida: {}", val))?;
+                    if secs < MIN_UPNP_LEASE_SECS {
+                        return Err(format!(
+                            "--upnp-lease richiede una durata finita di almeno {} secondi (0 = permanente non è ammesso)",
+                            MIN_UPNP_LEASE_SECS
+                        ));
                     }
+                    upnp_lease_secs = secs;
                 }
                 "--gateway" => {
                     if let Some(val) = args.next() {
@@ -115,12 +141,12 @@ impl ServerConfig {
                     println!("  --port, -p <PORTA>    Porta UDP (default: 21116)");
                     println!("  --db <FILE>           Database ID persistenti (default: %ProgramData%\\InfinityRemote\\rendezvous_registry.tsv)");
                     println!("  --stats <SECONDI>     Intervallo log statistiche (default: 15)");
-                    println!(
-                        "  --no-upnp             Non aprire la porta sul router (default: la apre)"
-                    );
+                    println!("  --upnp                Apre la porta sul router per l'accesso da fuori casa (default: modalità LAN, nessuna richiesta al router)");
+                    println!("  --no-upnp             Non aprire la porta sul router (modalità LAN, predefinita; serve solo per annullare --upnp)");
                     println!("  --external-port <P>   Porta pubblica sul router (default: uguale a --port)");
                     println!(
-                        "  --upnp-lease <SEC>    Durata mapping UPnP, 0 = permanente (default: 0)"
+                        "  --upnp-lease <SEC>    Durata finita del mapping in secondi, minimo {} (default: {})",
+                        MIN_UPNP_LEASE_SECS, DEFAULT_UPNP_LEASE_SECS
                     );
                     println!("  --gateway <IP>        Gateway per NAT-PMP (default: dedotto)");
                     std::process::exit(0);
@@ -129,7 +155,12 @@ impl ServerConfig {
             }
         }
 
-        Self {
+        // RENDEZVOUS_NO_UPNP è un blocco esplicito: vince anche su --upnp.
+        if env::var("RENDEZVOUS_NO_UPNP").is_ok() {
+            auto_port_forward = false;
+        }
+
+        Ok(Self {
             bind_ip,
             port,
             db_path,
@@ -138,7 +169,7 @@ impl ServerConfig {
             external_port: external_port.unwrap_or(port),
             upnp_lease_secs,
             gateway,
-        }
+        })
     }
 }
 
@@ -520,6 +551,52 @@ fn handle_datagram(
     }
 }
 
+/// Rimozione del mapping UPnP alla chiusura del server (solo Windows).
+#[cfg(windows)]
+mod wan_cleanup {
+    use std::sync::atomic::{AtomicU16, Ordering};
+
+    static MAPPED_EXTERNAL_PORT: AtomicU16 = AtomicU16::new(0);
+
+    unsafe extern "system" fn on_console_event(_ctrl_type: u32) -> i32 {
+        let port = MAPPED_EXTERNAL_PORT.swap(0, Ordering::SeqCst);
+        if port != 0 {
+            use std::io::Write;
+            let msg = if crate::upnp::close_udp_port(port) {
+                format!("[UPNP] Mapping UDP {} rimosso dal router.", port)
+            } else {
+                format!(
+                    "[UPNP] Rimozione del mapping UDP {} non riuscita: si chiude alla scadenza del lease.",
+                    port
+                )
+            };
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "\n{}", msg);
+            let _ = out.flush();
+        }
+        1
+    }
+
+    /// Registra la rimozione del mapping UPnP alla chiusura (Ctrl+C, chiusura
+    /// finestra, uscita di Windows). Ritorna false se la registrazione fallisce.
+    pub fn register(port: u16) -> bool {
+        MAPPED_EXTERNAL_PORT.store(port, Ordering::SeqCst);
+        let ok = unsafe {
+            extern "system" {
+                fn SetConsoleCtrlHandler(
+                    handler: Option<unsafe extern "system" fn(u32) -> i32>,
+                    add: i32,
+                ) -> i32;
+            }
+            SetConsoleCtrlHandler(Some(on_console_event), 1) != 0
+        };
+        if !ok {
+            MAPPED_EXTERNAL_PORT.store(0, Ordering::SeqCst);
+        }
+        ok
+    }
+}
+
 fn main() {
     // Il server stampa testo UTF-8 (italiano): senza questo, nella console di
     // Windows le lettere accentate apparirebbero corrotte.
@@ -548,12 +625,28 @@ fn main() {
         None
     };
 
+    // Rimuove il mapping UPnP alla chiusura, quando il router lo supporta
+    // (DeletePortMapping è disponibile solo via UPnP; NAT-PMP scade col lease).
+    #[cfg(windows)]
+    let auto_remove = match mapping.as_ref() {
+        Some(m) if m.method == "UPnP" => wan_cleanup::register(m.external_port),
+        _ => false,
+    };
+    #[cfg(not(windows))]
+    let auto_remove = false;
+
     // 2. Verifica reale: come ci vede Internet sulla nostra porta?
-    let diagnosis = upnp::diagnose(
-        cfg.port,
-        cfg.external_port,
-        mapping.as_ref().and_then(|m| m.external_ip),
-    );
+    //    Solo se il mapping è richiesto: in modalità LAN nessuna richiesta al
+    //    router né a Internet.
+    let diagnosis = if cfg.auto_port_forward {
+        Some(upnp::diagnose(
+            cfg.port,
+            cfg.external_port,
+            mapping.as_ref().and_then(|m| m.external_ip),
+        ))
+    } else {
+        None
+    };
 
     let socket = match UdpSocket::bind(&bind_addr) {
         Ok(s) => s,
@@ -595,14 +688,38 @@ fn main() {
     println!(
         "  Port forwarding  : {}",
         match (&mapping, cfg.auto_port_forward) {
-            (Some(m), _) => format!("{} -> UDP {} aperta sul router", m.method, m.external_port),
-            (None, true) => "automatico non riuscito (router senza UPnP/NAT-PMP)".to_string(),
-            (None, false) => "disattivato (--no-upnp)".to_string(),
+            (Some(m), _) => {
+                let removal = if auto_remove {
+                    "rimossa alla chiusura del server".to_string()
+                } else if m.method == "UPnP" {
+                    "rimozione automatica non registrata".to_string()
+                } else {
+                    format!("si chiude alla scadenza ({} s)", cfg.upnp_lease_secs)
+                };
+                format!(
+                    "{} -> UDP {} aperta sul router, lease {} s ({}) - per non aprirla: avvia senza --upnp",
+                    m.method, m.external_port, cfg.upnp_lease_secs, removal
+                )
+            }
+            (None, true) =>
+                "automatico non riuscito (router senza UPnP/NAT-PMP) - per la sola LAN: --no-upnp"
+                    .to_string(),
+            (None, false) =>
+                "disattivato (modalità LAN predefinita) - per l'accesso da fuori casa: --upnp"
+                    .to_string(),
         }
     );
     println!("-----------------------------------------------------------------");
-    println!("  Raggiungibilità da Internet");
-    print!("{}", diagnosis.report(cfg.port));
+    match diagnosis.as_ref() {
+        Some(d) => {
+            println!("  Raggiungibilità da Internet");
+            print!("{}", d.report(cfg.port));
+        }
+        None => {
+            println!("  Raggiungibilità da Internet: non verificata (modalità LAN)");
+            println!("  Per l'accesso da fuori casa: riavvia con --upnp");
+        }
+    }
     println!("=================================================================");
     println!("Server attivo. Premi Ctrl+C per arrestare.\n");
 
@@ -615,7 +732,7 @@ fn main() {
             cfg.upnp_lease_secs,
             cfg.gateway,
             false,
-            diagnosis.reachable,
+            diagnosis.as_ref().is_some_and(|d| d.reachable),
         );
     }
 
@@ -1362,5 +1479,59 @@ mod tests {
             .unwrap();
         let mut tmp = [0u8; 64];
         assert!(host.recv_from(&mut tmp).is_err(), "PunchInit inatteso");
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn cfg_args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn test_config_default_is_lan_mode() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        env::remove_var("RENDEZVOUS_NO_UPNP");
+        let cfg = ServerConfig::from_args_with(Vec::new()).unwrap();
+        assert!(!cfg.auto_port_forward, "il default deve essere LAN");
+        assert_eq!(cfg.upnp_lease_secs, 3600, "lease predefinito 1 ora");
+    }
+
+    #[test]
+    fn test_config_upnp_flag_and_lease_limits() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        env::remove_var("RENDEZVOUS_NO_UPNP");
+
+        let cfg = ServerConfig::from_args_with(cfg_args(&["--upnp"])).unwrap();
+        assert!(cfg.auto_port_forward, "--upnp deve attivare il mapping");
+        assert_eq!(cfg.upnp_lease_secs, 3600);
+
+        let cfg =
+            ServerConfig::from_args_with(cfg_args(&["--upnp", "--upnp-lease", "60"])).unwrap();
+        assert_eq!(cfg.upnp_lease_secs, 60, "60 s è il minimo accettato");
+
+        for bad in [
+            cfg_args(&["--upnp", "--upnp-lease", "0"]),
+            cfg_args(&["--upnp", "--upnp-lease", "59"]),
+            cfg_args(&["--upnp", "--upnp-lease", "permanente"]),
+            cfg_args(&["--upnp-lease"]),
+        ] {
+            let err = ServerConfig::from_args_with(bad.clone()).err();
+            assert!(err.is_some(), "atteso errore per {:?}", bad);
+        }
+
+        let cfg = ServerConfig::from_args_with(cfg_args(&["--upnp", "--no-upnp"])).unwrap();
+        assert!(!cfg.auto_port_forward, "--no-upnp annulla --upnp");
+    }
+
+    #[test]
+    fn test_config_env_blocks_upnp() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        env::set_var("RENDEZVOUS_NO_UPNP", "1");
+        let cfg = ServerConfig::from_args_with(cfg_args(&["--upnp"])).unwrap();
+        env::remove_var("RENDEZVOUS_NO_UPNP");
+        assert!(
+            !cfg.auto_port_forward,
+            "RENDEZVOUS_NO_UPNP blocca anche --upnp"
+        );
     }
 }

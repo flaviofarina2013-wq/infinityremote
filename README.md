@@ -141,39 +141,91 @@ request (Rust, app PC, app Telefono) e salva i log come artefatto se fallisce.
 
 ## Uso del PC da fuori casa
 
+### Modalità LAN (predefinita)
+
+Di norma il server lavora solo sulla rete locale: **non contatta il router**,
+non apre porte e non esegue la verifica STUN. Telefono e PC Host si
+collegano quando sono sulla stessa rete Wi-Fi/Ethernet.
+
+Per questo il server si avvia senza opzioni, e così fanno i collegamenti
+creati dall'installer:
+
+```powershell
+.\rendezvous_server.exe
+```
+
+### Accesso da fuori casa: attivazione esplicita
+
 Per collegarsi da fuori casa il telefono deve poter raggiungere il server
 Rendez-Vous su Internet, quindi la porta UDP 21116 deve arrivare al PC.
+Il server chiede l'apertura al router **solo** se lo avvii con `--upnp`:
 
-### Port forwarding automatico
+```powershell
+.\rendezvous_server.exe --upnp
+```
 
-All'avvio il server apre la porta sul router **da solo**, senza toccare il
-pannello di configurazione:
+Con `--upnp` il server apre la porta sul router senza toccare il pannello
+di configurazione:
 
 1. prova **UPnP-IGD** (discovery SSDP + `AddPortMapping` SOAP);
 2. se il router non espone UPnP, prova **NAT-PMP/PCP** (RFC 6886) sul
    gateway ricavato da `GetBestRoute` (non si assume `x.y.z.1`: molti router,
    Fastweb Fastgate compreso, usano `x.y.z.254`);
-3. rinnova il mapping in background, perché alcuni router assegnano lease
-   brevi che altrimenti scadrebbero lasciando il server irraggiungibile.
+3. chiede un mapping a **durata finita** (predefinita 3600 s = 1 ora, minima
+   60 s; un valore 0 o minore di 60 viene rifiutato) e lo rinnova in
+   background a metà durata, segnalando in console se il rinnovo fallisce.
 
-Subito dopo il server **verifica davvero** se il PC è raggiungibile
+Il mapping viene **rimosso all'uscita** (Ctrl+C) quando è stato aperto con
+UPnP su Windows. Con NAT-PMP/PCP la rimozione avviene alla scadenza del
+lease, perché il rinnovo controllato richiede un lease finito.
+
+Subito dopo l'apertura il server **verifica davvero** se il PC è raggiungibile
 dall'esterno con una richiesta STUN (RFC 5389): confronta la porta con cui
 Internet lo vede (`XOR-MAPPED-ADDRESS`) con quella di ascolto.
 
 ```
+  Port forwarding automatico
+  Metodo      : UPnP
+  Porta       : 21116 -> 21116
+  Lease       : 3600 s (rinnovato a metà)
+  Rimozione   : automatica all'uscita (Ctrl+C)
+  Per non aprirla: avvia senza --upnp
+
   Raggiungibilità da Internet
   Visibile da Internet : 203.0.113.10:45678 (porta locale 21116)
   Accesso da fuori    : BLOCCATO dal provider (CGNAT)
 ```
 
+In modalità LAN la sezione di raggiungibilità indica che la verifica non è
+stata eseguita e suggerisce `--upnp`. Per disattivare l'apertura basta
+riavviare il server senza `--upnp` (oppure con `--no-upnp`).
+
 Opzioni utili:
 
 | Opzione | Significato |
 |---|---|
-| `--no-upnp` | non toccare il router (porta configurata a mano) |
+| `--upnp` | apre la porta sul router (modalità fuori casa); senza questa opzione resta in modalità LAN |
+| `--no-upnp` | non aprire la porta sul router (annulla `--upnp` e `RENDEZVOUS_NO_UPNP`) |
 | `--external-port <P>` | porta pubblica diversa da quella di ascolto |
-| `--upnp-lease <SEC>` | durata del mapping (0 = permanente, default) |
+| `--upnp-lease <SEC>` | durata del mapping in secondi (predefinita 3600, minima 60) |
 | `--gateway <IP>` | gateway esplicito per NAT-PMP |
+
+### Firewall di Windows
+
+L'installer aggiunge due regole in ingresso, solo UDP e legate ai programmi:
+`InfinityRemote PC Host` (`pc_host_app.exe`) e `InfinityRemote Server`
+(`rendezvous_server.exe`), attive sui profili **Dominio** e **Privato**.
+La vecchia regola generica sulla porta 21116 viene rimossa in aggiornamento.
+
+L'accesso da reti che Windows classifica come **pubbliche** (per esempio una
+VPN o una rete pubblica) è una scelta separata: nel setup va selezionata la
+voce **Consenti accesso da reti pubbliche o VPN (profilo Pubblico)**, non
+selezionata di default; in quel caso le regole includono anche il profilo
+Pubblico.
+
+Se una regola non viene creata l'installer registra nel log quale operazione
+è fallita e mostra un messaggio recuperabile: l'installazione si completa e
+la modalità LAN funziona lo stesso.
 
 ### Se il provider usa CGNAT
 

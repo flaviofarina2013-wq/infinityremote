@@ -129,15 +129,16 @@ pub fn open_udp_port(
     None
 }
 
-/// Rimuove il mapping (non usata automaticamente: lasciamo la porta aperta
-/// anche fra un riavvio e l'altro del server, così l'accesso da fuori casa
-/// continua a funzionare; il mapping viene ripristinato all'avvio).
-#[allow(dead_code)]
-pub fn close_udp_port(external_port: u16) {
-    if let Some((service_type, control_url)) = upnp_find_wan_service(false) {
-        let body = soap_delete_body(&service_type, external_port);
-        let _ = soap_call(&control_url, &service_type, "DeletePortMapping", &body);
-    }
+/// Rimuove il mapping UPnP (DeletePortMapping). Ritorna `true` solo se il
+/// router conferma (status 200); con NAT-PMP il mapping scade col lease.
+pub fn close_udp_port(external_port: u16) -> bool {
+    let Some((service_type, control_url)) = upnp_find_wan_service(false) else {
+        return false;
+    };
+    let body = soap_delete_body(&service_type, external_port);
+    soap_call(&control_url, &service_type, "DeletePortMapping", &body)
+        .map(|(status, _)| status == 200)
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -915,7 +916,8 @@ pub fn spawn_keeper(
     reachable: bool,
 ) {
     std::thread::spawn(move || {
-        let mut announced = false;
+        // Stato per parlare solo ai cambi: None = mai riuscito, Some = aperto.
+        let mut is_open: Option<bool> = None;
         loop {
             let mapping = open_udp_port(local_port, external_port, lease_secs, gateway, verbose);
             match mapping {
@@ -924,7 +926,13 @@ pub fn spawn_keeper(
                         .external_ip
                         .map(|i| i.to_string())
                         .unwrap_or_else(|| "<IP pubblico non disponibile>".to_string());
-                    if !announced {
+                    if is_open == Some(false) {
+                        println!(
+                            "[UPNP] Rinnovo del mapping UDP {} recuperato ({}).",
+                            m.external_port, m.method
+                        );
+                    }
+                    if is_open != Some(true) {
                         println!(
                             "[UPNP] Porta UDP {} aperta sul router ({}).",
                             m.external_port, m.method
@@ -947,22 +955,28 @@ pub fn spawn_keeper(
                                 );
                             }
                         }
-                        announced = true;
                     }
+                    is_open = Some(true);
                 }
                 None => {
-                    if !announced {
-                        println!(
+                    match is_open {
+                        None => println!(
                             "[UPNP] Port forwarding automatico non riuscito: apri la porta UDP {} \
                              a mano nel pannello del router (Port Forwarding -> IP locale) \
                              oppure abilita UPnP nel router.",
                             external_port
-                        );
-                        announced = true;
+                        ),
+                        Some(true) => println!(
+                            "[UPNP] Rinnovo del mapping UDP {} non riuscito: la porta potrebbe non \
+                             essere più raggiungibile da fuori casa. Riprovo tra poco.",
+                            external_port
+                        ),
+                        Some(false) => {}
                     }
+                    is_open = Some(false);
                 }
             }
-            // Rinnovo: metà del lease (o 20 minuti se il mapping è permanente).
+            // Rinnovo: metà del lease (lease minimo 60 s; 0 = permanente, 20 minuti).
             let sleep_secs = if lease_secs == 0 {
                 1200
             } else {

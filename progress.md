@@ -10,7 +10,7 @@ Regola di questo file: si annota solo cio che e stato eseguito o letto; le voci 
 |---|---|---|
 | 1. Ambiente ripetibile | fatto | vedi sotto |
 | 2. Revoca relay | fatto nei test | vedi sotto; manca prova reale end-to-end |
-| 3. Installazione, firma, versionamento | da fare | |
+| 3. Installazione, firma, versionamento | in corso | 3.1 fatto; 3.2 da fare |
 | 4. Consenso e canale protetto | solo progetto | richiede accordo design e revisione indipendente |
 | 5. Video, codec, diagnosi | da fare | |
 | 6. Trasporto, audio, comandi | da fare | |
@@ -96,3 +96,27 @@ Tutti i test Rust verdi. Dopo la revoca nessun dato della vecchia sessione raggi
 - Compatibilita con client vecchi reali (testata solo con pacchetti v1 costruiti nei test).
 - Notifiche fuori ordine provate solo nel registro e nei test loopback, non su rete reale.
 - CI GitHub non eseguita.
+
+## Fase 3.1 - Windows e router
+
+### Configurazione letta
+- `installer/infinityremote.iss` aggiungeva tre regole con `profile=any` e ignorava l'esito di `Exec`.
+- `rendezvous_server/src/main.rs`: mappatura automatica attiva per impostazione iniziale (`RENDEZVOUS_NO_UPNP` assente), lease predefinito 0 (permanente), STUN sempre eseguito.
+- `pc_host_app` e controller usano solo socket UDP: le regole per programma e protocollo UDP bastano.
+
+### Modifiche applicate
+- `rendezvous_server/src/main.rs`: modalita LAN predefinita (`auto_port_forward = false`), `--upnp` attiva, `--no-upnp` e `RENDEZVOUS_NO_UPNP` disattivano (la variabile vince su `--upnp`); `--upnp-lease` richiede una durata finita, predefinita 3600 s, minima 60 s, 0 rifiutato con errore; argomenti analizzati in `from_args_with` con errore leggibile e uscita 2; STUN/diagnosi solo se la mappatura e richiesta; modulo `wan_cleanup` (solo Windows) che rimuove il mapping UPnP su Ctrl+C/chiusura console e stampa l'esito; banner con stato del mapping e come disattivarlo. Test aggiunti: `test_config_default_is_lan_mode`, `test_config_upnp_flag_and_lease_limits`, `test_config_env_blocks_upnp`.
+- `rendezvous_server/src/upnp.rs`: `close_udp_port` restituisce esito booleano; log del keeper aggiornati.
+- `installer/infinityremote.iss`: `ExecNetsh` controlla avvio di `netsh.exe` e codice restituito, accumula gli errori con l'operazione fallita e li registra nel log del setup; `FirewallRuleExists` controlla con `show rule`; `AddFirewallRule` rimuove la vecchia regola con lo stesso nome, aggiunge e verifica; rimossa la regola generica legacy `InfinityRemote (UDP 21116)` anche in aggiornamento; regole per programma e solo UDP (`pc_host_app.exe`, `server\rendezvous_server.exe`), profili `domain,private` di default e `domain,private,public` solo con il task facoltativo `externalnet` (rete pubblica/VPN); a fine installazione `MsgBox` recuperabile se ci sono errori e il setup non e silenzioso; `[UninstallRun]` cancella le tre regole.
+- `README.md`: sezione "Uso del PC da fuori casa" riscritta (modalita LAN predefinita, `--upnp`, lease finito 3600/min 60, rimozione all'uscita UPnP su Windows, esempio di banner, tabella opzioni con `--upnp`, `--no-upnp`, `--upnp-lease`, `--external-port`, `--gateway`; nuova sottosezione "Firewall di Windows" con task pubblico separato e gestione errori).
+
+### Risultati
+- `cargo fmt`: applicato.
+- `cargo test --locked`: 24/24 passati.
+- `cargo clippy --locked --all-targets -- -D warnings`: pulito.
+- `ISCC.exe` su `installer/infinityremote.iss` con output in cartella temporanea: compilazione riuscita (Setup 1.9.3). Il pacchetto in `dist/` non e stato sovrascritto.
+
+### Non verificato
+- Installazione, aggiornamento, rifiuto delle modifiche, riavvio e disinstallazione su VM pulita.
+- Esecuzione reale di `netsh` con admin, reti Windows classificate come pubbliche, VPN.
+- Apertura reale via UPnP/NAT-PMP su router, rinnovo del lease e rimozione del mapping alla chiusura.
