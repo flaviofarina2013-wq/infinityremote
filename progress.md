@@ -169,3 +169,26 @@ Tutti i test Rust verdi. Dopo la revoca nessun dato della vecchia sessione raggi
 ### Non verificato
 - Installazione dell'APK beta su telefono fisico e prova reale PC-PC / PC-telefono dopo la pubblicazione.
 - La release beta usa gli stessi binari 1.9.3 gia verificati, costruiti prima dei commit protocollo v0x02; il sorgente su `main` e piu recente dei binari.
+
+## Ricostruzione beta da `main` (2026-12-17)
+
+### Modifiche applicate
+- `RELEASE_MANIFEST.json`: aggiornati dimensione e SHA-256 di ZIP portatile, Setup e APK 1.9.3; metadati e stato firma (`blocked`, APK debug non pubblicabile) invariati.
+- `progress.md`: aggiunta questa sezione.
+
+### Risultati
+- Sorgente: `main` = `f6d14163950e6a19ae9f433382fff351e39962ae`.
+- Server Rust: `cargo build --release --locked` riuscito; `rendezvous_server.exe` 448000 byte, copiato nella root.
+- App PC: `flutter build windows --release --no-pub` riuscito.
+- APK debug: `flutter pub get --enforce-lockfile` e `flutter build apk --debug` riusciti, 150532401 byte; package `com.controlloremoto.mobile_controller_app`, versionCode 13, versionName 1.9.3, minSdk 24, targetSdk 36, ABI `arm64-v8a`/`armeabi-v7a`/`x86_64`, certificato debug SHA-256 `9c5e9950bd7e6bb2cfc96d6809f790d073945efe2ca16be2b1d4c38690f9bcfa`.
+- ZIP portatile `InfinityRemote-PC-Portable-1.9.3.zip`: 50025788 byte, 25 entry, SHA-256 `f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713`.
+- Setup `InfinityRemote-PC-Setup-1.9.3.exe` (Inno Setup 6.7.1): 38121691 byte, SHA-256 `3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67`; ProductName `InfinityRemote PC`, ProductVersion `1.9.3`.
+- APK `InfinityRemote-Telefono-1.9.3.apk`: 150532401 byte, SHA-256 `7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173`.
+- `py -3 scripts/verify-release.py`: 66 controlli, 65 passati, 1 fallito (gate firma APK debug, come previsto).
+- Release GitHub `v1.9.3` (ID 486523155, `InfinityRemote v1.9.3 (beta)`, pre-release): rimossi i tre asset precedenti (DELETE 204) e caricati i nuovi (POST 201).
+- Verifica API GitHub: tag `v1.9.3`, prerelease true, draft false; dimensioni e digest SHA-256 dei tre asset corrispondono ai file locali.
+
+### Non verificato
+- Installazione del Setup e uso del pacchetto portatile su un altro PC.
+- Installazione dell'APK su telefono fisico e prova reale PC-PC / PC-telefono con i nuovi binari.
+- Firma ufficiale dell'APK: chiave assente, APK resta debug.

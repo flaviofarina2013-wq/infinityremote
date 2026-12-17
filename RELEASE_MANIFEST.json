@@ -92,8 +92,8 @@
       "component": "pc_host_app",
       "version": "1.9.3",
       "component_version": "1.2.2+5",
-      "size": 50024006,
-      "sha256": "0c94b86a886e6204b907fd2dbbc0b0c7e008506cf3e0838b72c6d46da7eeffc6",
+      "size": 50025788,
+      "sha256": "f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713",
       "metadata": {
         "entries": 25,
         "executables": [
@@ -109,8 +109,8 @@
       "kind": "pc-installer",
       "component": "installer",
       "version": "1.9.3",
-      "size": 38113034,
-      "sha256": "8b765f2aa8e39805597a0f029ab53d5a78b4bb47eee09c75f30ec22d77592b44",
+      "size": 38121691,
+      "sha256": "3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67",
       "metadata": {
         "product_name": "InfinityRemote PC",
         "product_version": "1.9.3",
@@ -125,8 +125,8 @@
       "kind": "android-apk",
       "component": "mobile_controller_app",
       "version": "1.9.3",
-      "size": 50754526,
-      "sha256": "68aed5831dc11dcc8ad1ee5958213682737038130a9f731fa64631be53fbff77",
+      "size": 150532401,
+      "sha256": "7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173",
       "metadata": {
         "package": "com.controlloremoto.mobile_controller_app",
         "version_code": 13,
