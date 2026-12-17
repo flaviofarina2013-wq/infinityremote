@@ -99,22 +99,33 @@ controlla il firewall di Windows e che telefono e PC siano sulla stessa rete.
 
 ## Build da sorgente
 
-Requisiti: Flutter 3.44+, Rust 1.9x+, Visual Studio (Desktop C++).
+Versioni richieste (fisse, come in CI):
+
+- Flutter **3.44.7** (Dart 3.12.2).
+- Rust **1.99.0** con `rustfmt` e `clippy` (fissato da
+  `rendezvous_server/rust-toolchain.toml`).
+- Visual Studio Build Tools 2022 con Desktop C++ e Windows 10 SDK.
+- JDK 21 e Android SDK 36 per l'APK.
 
 ```powershell
 # Server
 cd rendezvous_server
-cargo build --release
+cargo build --release --locked
 copy target\release\rendezvous_server.exe ..
 
 # App PC Host
 cd pc_host_app
-flutter build windows --release
+flutter pub get --enforce-lockfile
+flutter build windows --release --no-pub
 
 # App Telefono
 cd mobile_controller_app
-flutter build apk --release
+flutter pub get --enforce-lockfile
+flutter build apk --release --no-pub
 ```
+
+La CI in `.github/workflows/ci.yml` esegue gli stessi controlli su ogni pull
+request (Rust, app PC, app Telefono) e salva i log come artefatto se fallisce.
 
 ## Come viene scelta la rete
 
@@ -404,9 +415,9 @@ telefono).
 ## Test
 
 ```powershell
-cd rendezvous_server      ; cargo test
-cd pc_host_app            ; flutter test
-cd mobile_controller_app  ; flutter test
+cd rendezvous_server      ; cargo fmt --check ; cargo clippy --locked --all-targets -- -D warnings ; cargo test --locked
+cd pc_host_app            ; flutter pub get --enforce-lockfile ; flutter analyze --no-pub ; flutter test --no-pub -r expanded
+cd mobile_controller_app  ; flutter pub get --enforce-lockfile ; flutter analyze --no-pub ; flutter test --no-pub -r expanded
 ```
 
 Test end-to-end su dispositivo/emulatore Android (server e app PC già attivi):

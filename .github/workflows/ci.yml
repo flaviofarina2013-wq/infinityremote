@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Server Rendez-Vous (Rust)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rendezvous_server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installa toolchain Rust (da rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal --component rustfmt,clippy
+          rustup show active-toolchain
+
+      - name: Formattazione (cargo fmt --check)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo fmt --check 2>&1 | tee rust-fmt.log
+          echo "exit=$?" >> rust-fmt.log
+
+      - name: Analisi (cargo clippy)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee rust-clippy.log
+
+      - name: Test (cargo test)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee rust-test.log
+
+      - name: Salva log Rust
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-rust
+          path: rendezvous_server/*.log
+          if-no-files-found: warn
+
+  flutter:
+    name: App Flutter (${{ matrix.app }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [pc_host_app, mobile_controller_app]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.7
+          channel: stable
+          cache: true
+
+      - name: Versione Flutter
+        shell: bash
+        run: flutter --version
+
+      - name: Dipendenze con lockfile bloccato
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get --enforce-lockfile 2>&1 | tee flutter-pub.log
+
+      - name: Analisi statica
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter analyze --no-pub 2>&1 | tee flutter-analyze.log
+
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test --no-pub -r expanded 2>&1 | tee flutter-test.log
+
+      - name: Salva log Flutter
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.app }}
+          path: ${{ matrix.app }}/*.log
+          if-no-files-found: warn
