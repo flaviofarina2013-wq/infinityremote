@@ -2,9 +2,7 @@ mod protocol;
 mod registry;
 mod upnp;
 
-use protocol::{
-    encode_packet, format_device_id, parse_packet, Packet, PunchRole, MAX_PACKET_SIZE,
-};
+use protocol::{encode_packet, format_device_id, parse_packet, Packet, PunchRole, MAX_PACKET_SIZE};
 use registry::PeerRegistry;
 use std::env;
 use std::io::ErrorKind;
@@ -114,9 +112,13 @@ impl ServerConfig {
                     println!("  --port, -p <PORTA>    Porta UDP (default: 21116)");
                     println!("  --db <FILE>           Database ID persistenti (default: %ProgramData%\\InfinityRemote\\rendezvous_registry.tsv)");
                     println!("  --stats <SECONDI>     Intervallo log statistiche (default: 15)");
-                    println!("  --no-upnp             Non aprire la porta sul router (default: la apre)");
+                    println!(
+                        "  --no-upnp             Non aprire la porta sul router (default: la apre)"
+                    );
                     println!("  --external-port <P>   Porta pubblica sul router (default: uguale a --port)");
-                    println!("  --upnp-lease <SEC>    Durata mapping UPnP, 0 = permanente (default: 0)");
+                    println!(
+                        "  --upnp-lease <SEC>    Durata mapping UPnP, 0 = permanente (default: 0)"
+                    );
                     println!("  --gateway <IP>        Gateway per NAT-PMP (default: dedotto)");
                     std::process::exit(0);
                 }
@@ -188,54 +190,56 @@ fn handle_datagram(
             device_type,
             lan_addr,
             pass_hash,
-        } => match registry.register_or_refresh(token, device_type, src_addr, lan_addr, pass_hash) {
-            Ok((assigned_id, public_addr, is_new)) => {
-                println!(
-                    "[REGISTER] ID={} ({}) | Pub={} | LAN={} | {}",
-                    format_device_id(assigned_id),
-                    device_type.label(),
-                    public_addr,
-                    lan_addr,
-                    if is_new { "NUOVO ID" } else { "RICONNESSO" }
-                );
-
-                encode_packet(
-                    &Packet::RegisterAck {
-                        assigned_id,
-                        public_addr,
-                        status: 0,
-                    },
-                    tx_buf,
-                );
-                if socket.send_to(tx_buf, src_addr).is_ok() {
-                    stats.tx_packets += 1;
-                }
-                // Se arriva un client dall'IP pubblico significa che il port
-                // forwarding sul router funziona: lo segnaliamo una volta.
-                if !stats.wan_seen && !is_private_ipv4(src_addr.ip()) {
-                    stats.wan_seen = true;
+        } => {
+            match registry.register_or_refresh(token, device_type, src_addr, lan_addr, pass_hash) {
+                Ok((assigned_id, public_addr, is_new)) => {
                     println!(
-                        "[WAN] Connessione da Internet riuscita ({}): il port \
-                         forwarding è attivo, il PC è raggiungibile da fuori casa.",
-                        src_addr
+                        "[REGISTER] ID={} ({}) | Pub={} | LAN={} | {}",
+                        format_device_id(assigned_id),
+                        device_type.label(),
+                        public_addr,
+                        lan_addr,
+                        if is_new { "NUOVO ID" } else { "RICONNESSO" }
                     );
+
+                    encode_packet(
+                        &Packet::RegisterAck {
+                            assigned_id,
+                            public_addr,
+                            status: 0,
+                        },
+                        tx_buf,
+                    );
+                    if socket.send_to(tx_buf, src_addr).is_ok() {
+                        stats.tx_packets += 1;
+                    }
+                    // Se arriva un client dall'IP pubblico significa che il port
+                    // forwarding sul router funziona: lo segnaliamo una volta.
+                    if !stats.wan_seen && !is_private_ipv4(src_addr.ip()) {
+                        stats.wan_seen = true;
+                        println!(
+                            "[WAN] Connessione da Internet riuscita ({}): il port \
+                         forwarding è attivo, il PC è raggiungibile da fuori casa.",
+                            src_addr
+                        );
+                    }
+                }
+                Err(err_status) => {
+                    stats.dropped_packets += 1;
+                    encode_packet(
+                        &Packet::RegisterAck {
+                            assigned_id: 0,
+                            public_addr: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
+                            status: err_status,
+                        },
+                        tx_buf,
+                    );
+                    if socket.send_to(tx_buf, src_addr).is_ok() {
+                        stats.tx_packets += 1;
+                    }
                 }
             }
-            Err(err_status) => {
-                stats.dropped_packets += 1;
-                encode_packet(
-                    &Packet::RegisterAck {
-                        assigned_id: 0,
-                        public_addr: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
-                        status: err_status,
-                    },
-                    tx_buf,
-                );
-                if socket.send_to(tx_buf, src_addr).is_ok() {
-                    stats.tx_packets += 1;
-                }
-            }
-        },
+        }
 
         Packet::HeartbeatPing {
             device_id,
@@ -415,10 +419,7 @@ fn handle_datagram(
         }
 
         Packet::DiscoverReq => {
-            encode_packet(
-                &Packet::DiscoverAck { server_port },
-                tx_buf,
-            );
+            encode_packet(&Packet::DiscoverAck { server_port }, tx_buf);
             if socket.send_to(tx_buf, src_addr).is_ok() {
                 stats.tx_packets += 1;
                 println!("[DISCOVER] Risposta inviata a {}", src_addr);
@@ -506,10 +507,7 @@ fn main() {
     println!(
         "  Port forwarding  : {}",
         match (&mapping, cfg.auto_port_forward) {
-            (Some(m), _) => format!(
-                "{} -> UDP {} aperta sul router",
-                m.method, m.external_port
-            ),
+            (Some(m), _) => format!("{} -> UDP {} aperta sul router", m.method, m.external_port),
             (None, true) => "automatico non riuscito (router senza UPnP/NAT-PMP)".to_string(),
             (None, false) => "disattivato (--no-upnp)".to_string(),
         }
@@ -573,7 +571,10 @@ fn main() {
         if last_housekeeping.elapsed() >= Duration::from_secs(5) {
             let expired = registry.evict_expired();
             for id in expired {
-                println!("[TIMEOUT] Dispositivo offline rimosso: {}", format_device_id(id));
+                println!(
+                    "[TIMEOUT] Dispositivo offline rimosso: {}",
+                    format_device_id(id)
+                );
             }
             last_housekeeping = Instant::now();
         }
@@ -635,7 +636,9 @@ mod tests {
         let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let server_addr = server_sock.local_addr().unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
 
         let mut registry = PeerRegistry::new(None);
         let mut rx_buf = [0u8; MAX_PACKET_SIZE];
@@ -670,10 +673,14 @@ mod tests {
         let server_addr = server_sock.local_addr().unwrap();
 
         let pc_host = UdpSocket::bind("127.0.0.1:0").unwrap();
-        pc_host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        pc_host
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
 
         let phone_ctrl = UdpSocket::bind("127.0.0.1:0").unwrap();
-        phone_ctrl.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        phone_ctrl
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
 
         let mut registry = PeerRegistry::new(None);
         let mut rx_srv = [0u8; MAX_PACKET_SIZE];
@@ -695,12 +702,24 @@ mod tests {
         pc_host.send_to(&pkt_buf, server_addr).unwrap();
 
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
 
         let mut rx_cli = [0u8; MAX_PACKET_SIZE];
         let (len, _) = pc_host.recv_from(&mut rx_cli).unwrap();
         let host_id = match parse_packet(&rx_cli[..len]).unwrap() {
-            Packet::RegisterAck { assigned_id, status, .. } => {
+            Packet::RegisterAck {
+                assigned_id,
+                status,
+                ..
+            } => {
                 assert_eq!(status, 0);
                 assert!((100_000_000..=999_999_999).contains(&assigned_id));
                 assigned_id
@@ -721,7 +740,15 @@ mod tests {
         phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
 
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
 
         let (len, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
         let phone_id = match parse_packet(&rx_cli[..len]).unwrap() {
@@ -743,7 +770,15 @@ mod tests {
         );
         phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
         let (len, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
         assert_eq!(
             parse_packet(&rx_cli[..len]).unwrap(),
@@ -765,7 +800,15 @@ mod tests {
         );
         phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
 
         let mut rx_host = [0u8; MAX_PACKET_SIZE];
         let mut rx_phone = [0u8; MAX_PACKET_SIZE];
@@ -776,8 +819,18 @@ mod tests {
 
         let (conv_h, conv_p) = match (host_punch, phone_punch) {
             (
-                Packet::PunchInit { peer_id: p1, conv_id: c1, role: r1, .. },
-                Packet::PunchInit { peer_id: p2, conv_id: c2, role: r2, .. },
+                Packet::PunchInit {
+                    peer_id: p1,
+                    conv_id: c1,
+                    role: r1,
+                    ..
+                },
+                Packet::PunchInit {
+                    peer_id: p2,
+                    conv_id: c2,
+                    role: r2,
+                    ..
+                },
             ) => {
                 assert_eq!(p1, phone_id);
                 assert_eq!(p2, host_id);
@@ -801,7 +854,15 @@ mod tests {
         );
         pc_host.send_to(&pkt_buf, server_addr).unwrap();
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
 
         let (len_r, _) = phone_ctrl.recv_from(&mut rx_cli).unwrap();
         match parse_packet(&rx_cli[..len_r]).unwrap() {
@@ -827,7 +888,15 @@ mod tests {
         );
         phone_ctrl.send_to(&pkt_buf, server_addr).unwrap();
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
 
         let (len_d, _) = pc_host.recv_from(&mut rx_host).unwrap();
         assert_eq!(
@@ -850,7 +919,15 @@ mod tests {
         pc_host.send_to(&pkt_buf, server_addr).unwrap();
         let (len, src) = server_sock.recv_from(&mut rx_srv).unwrap();
         let drops_before = stats.dropped_packets;
-        handle_datagram(&rx_srv[..len], src, &server_sock, &mut registry, &mut tx_srv, &mut stats, 21116);
+        handle_datagram(
+            &rx_srv[..len],
+            src,
+            &server_sock,
+            &mut registry,
+            &mut tx_srv,
+            &mut stats,
+            21116,
+        );
         assert_eq!(stats.dropped_packets, drops_before + 1);
     }
 }

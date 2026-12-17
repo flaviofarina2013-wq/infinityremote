@@ -70,10 +70,7 @@ pub enum Packet<'a> {
         status: u8,
     },
     /// 0x03: [device_id:4][timestamp_ms:8] (12 bytes payload)
-    HeartbeatPing {
-        device_id: u32,
-        timestamp_ms: u64,
-    },
+    HeartbeatPing { device_id: u32, timestamp_ms: u64 },
     /// 0x04: [timestamp_ms:8][online_peers:4] (12 bytes payload)
     HeartbeatPong {
         timestamp_ms: u64,
@@ -118,16 +115,11 @@ pub enum Packet<'a> {
         kcp_frame: &'a [u8],
     },
     /// 0x11: [source_id:4][target_id:4] (8 bytes payload)
-    DisconnectNotify {
-        source_id: u32,
-        target_id: u32,
-    },
+    DisconnectNotify { source_id: u32, target_id: u32 },
     /// 0x12: LAN discovery request (empty payload)
     DiscoverReq,
     /// 0x13: [server_port:2] (2 bytes payload)
-    DiscoverAck {
-        server_port: u16,
-    },
+    DiscoverAck { server_port: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

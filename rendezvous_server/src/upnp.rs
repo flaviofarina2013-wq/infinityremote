@@ -171,11 +171,7 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
 
     #[link(name = "iphlpapi")]
     extern "system" {
-        fn GetBestRoute(
-            dest_addr: u32,
-            source_addr: u32,
-            best_route: *mut MibIpForwardRow,
-        ) -> u32;
+        fn GetBestRoute(dest_addr: u32, source_addr: u32, best_route: *mut MibIpForwardRow) -> u32;
     }
 
     let dest = u32::from_be_bytes([8, 8, 8, 8]);
@@ -471,7 +467,10 @@ fn try_upnp(
     }
     if !ok {
         if verbose {
-            println!("[UPNP] Il router ha rifiutato AddPortMapping su {}", control_url);
+            println!(
+                "[UPNP] Il router ha rifiutato AddPortMapping su {}",
+                control_url
+            );
         }
         return None;
     }
@@ -591,11 +590,9 @@ fn http_request(
     body: Option<&str>,
 ) -> Option<(u16, String)> {
     let (host, port, path) = parse_url(url)?;
-    let mut stream = TcpStream::connect_timeout(
-        &format!("{}:{}", host, port).parse().ok()?,
-        HTTP_TIMEOUT,
-    )
-    .ok()?;
+    let mut stream =
+        TcpStream::connect_timeout(&format!("{}:{}", host, port).parse().ok()?, HTTP_TIMEOUT)
+            .ok()?;
     let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
     let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
 
@@ -641,7 +638,10 @@ fn http_request(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|c| c.parse::<u16>().ok())?;
 
-    let body_text = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    let body_text = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         decode_chunked(rest)
     } else {
         rest.to_string()
@@ -711,7 +711,9 @@ impl WanDiagnosis {
                     ip, port, local_port
                 ));
             }
-            _ => out.push_str("  Visibile da Internet : non determinabile (nessuna risposta STUN)\n"),
+            _ => {
+                out.push_str("  Visibile da Internet : non determinabile (nessuna risposta STUN)\n")
+            }
         }
         if self.reachable {
             out.push_str(&format!(
@@ -724,9 +726,7 @@ impl WanDiagnosis {
         } else if !vpn.is_empty() {
             // C'è una VPN mesh attiva: è la strada che funziona subito, senza
             // port forwarding e senza toccare il provider.
-            out.push_str(
-                "  Accesso da fuori    : VIA VPN MESH (nessun port forwarding)\n",
-            );
+            out.push_str("  Accesso da fuori    : VIA VPN MESH (nessun port forwarding)\n");
             out.push_str(&format!(
                 "      Nel telefono, campo Server, metti: {}\n",
                 vpn.join("  oppure  ")
@@ -772,7 +772,11 @@ impl WanDiagnosis {
 /// essere libera. Il risultato è la prova definitiva: se la porta osservata
 /// dall'esterno è diversa da quella locale, un NAT intermedio la sta
 /// riscrivendo e nessun port forwarding può funzionare.
-pub fn diagnose(local_port: u16, external_port: u16, mapped_external: Option<Ipv4Addr>) -> WanDiagnosis {
+pub fn diagnose(
+    local_port: u16,
+    external_port: u16,
+    mapped_external: Option<Ipv4Addr>,
+) -> WanDiagnosis {
     let carrier_nat = mapped_external
         .map(|ip| ip.is_private() || is_cgnat(ip) || ip.is_loopback())
         .unwrap_or(false);
@@ -781,12 +785,14 @@ pub fn diagnose(local_port: u16, external_port: u16, mapped_external: Option<Ipv
         Ok(s) => s,
         // Porta occupata: proviamo comunque da una porta effimera, ma il
         // risultato sulla porta reale non sarebbe valido.
-        Err(_) => return WanDiagnosis {
-            public_ip: None,
-            public_port: None,
-            reachable: false,
-            carrier_nat,
-        },
+        Err(_) => {
+            return WanDiagnosis {
+                public_ip: None,
+                public_port: None,
+                reachable: false,
+                carrier_nat,
+            }
+        }
     };
     let _ = sock.set_read_timeout(Some(Duration::from_millis(1200)));
 
@@ -826,10 +832,7 @@ pub fn diagnose(local_port: u16, external_port: u16, mapped_external: Option<Ipv
 /// Risolve un nome host in un indirizzo IPv4.
 fn resolve_v4(host: &str, port: u16) -> Option<SocketAddr> {
     use std::net::ToSocketAddrs;
-    (host, port)
-        .to_socket_addrs()
-        .ok()?
-        .find(|a| a.is_ipv4())
+    (host, port).to_socket_addrs().ok()?.find(|a| a.is_ipv4())
 }
 
 /// Binding request STUN (RFC 5389) sul socket indicato.
@@ -838,7 +841,7 @@ fn stun_binding(sock: &UdpSocket, server: SocketAddr) -> Option<(Ipv4Addr, u16)>
     request.extend_from_slice(&0x0001u16.to_be_bytes()); // Binding Request
     request.extend_from_slice(&0u16.to_be_bytes()); // length
     request.extend_from_slice(&0x2112A442u32.to_be_bytes()); // magic cookie
-    // Transaction ID: 12 byte pseudocasuali (basta che siano vari).
+                                                             // Transaction ID: 12 byte pseudocasuali (basta che siano vari).
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -869,8 +872,7 @@ fn stun_binding(sock: &UdpSocket, server: SocketAddr) -> Option<(Ipv4Addr, u16)>
                     }
                     if atype == 0x0020 && alen >= 8 && buf[vstart + 1] == 0x01 {
                         // XOR-MAPPED-ADDRESS
-                        let xport = u16::from_be_bytes([buf[vstart + 2], buf[vstart + 3]])
-                            ^ 0x2112;
+                        let xport = u16::from_be_bytes([buf[vstart + 2], buf[vstart + 3]]) ^ 0x2112;
                         let raw = u32::from_be_bytes([
                             buf[vstart + 4],
                             buf[vstart + 5],
@@ -923,7 +925,10 @@ pub fn spawn_keeper(
                         .map(|i| i.to_string())
                         .unwrap_or_else(|| "<IP pubblico non disponibile>".to_string());
                     if !announced {
-                        println!("[UPNP] Porta UDP {} aperta sul router ({}).", m.external_port, m.method);
+                        println!(
+                            "[UPNP] Porta UDP {} aperta sul router ({}).",
+                            m.external_port, m.method
+                        );
                         if m.external_ip.is_some() {
                             if reachable {
                                 println!("[UPNP] IP pubblico: {}", ip);

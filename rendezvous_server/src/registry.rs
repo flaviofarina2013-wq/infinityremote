@@ -99,8 +99,7 @@ impl PeerRegistry {
                     return candidate;
                 }
                 _ => {
-                    candidate = MIN_DEVICE_ID
-                        + ((candidate - MIN_DEVICE_ID + 1) % ID_SPAN);
+                    candidate = MIN_DEVICE_ID + ((candidate - MIN_DEVICE_ID + 1) % ID_SPAN);
                 }
             }
         }
@@ -365,7 +364,10 @@ impl PeerRegistry {
         let Ok(mut file) = fs::File::create(&tmp_path) else {
             return;
         };
-        let _ = writeln!(file, "# Rendez-Vous Persistent Device ID Registry (token_hex\tdevice_id)");
+        let _ = writeln!(
+            file,
+            "# Rendez-Vous Persistent Device ID Registry (token_hex\tdevice_id)"
+        );
         let mut entries: Vec<(&u32, &[u8; 16])> = self.id_to_token.iter().collect();
         entries.sort_by_key(|(id, _)| *id);
         for (id, token) in entries {
