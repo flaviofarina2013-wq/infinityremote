@@ -10,6 +10,14 @@ Sistema di controllo remoto composto da tre parti:
 
 Il protocollo binario è descritto in [PROTOCOL.md](PROTOCOL.md).
 
+**Sito ufficiale:** https://flaviofarina2013-wq.github.io/infinityremote/
+
+**Parole chiave:** controllo remoto, controllo remoto PC, desktop remoto,
+accesso remoto, assistenza remota, PC remoto da telefono, controllo remoto
+Android, controllo remoto Windows, telefono controlla PC, PC controlla PC,
+video H.264, H.265, VP9, AV1, audio AAC, mouse e tastiera da remoto, P2P,
+relay KCP, LAN, alternativa gratuita TeamViewer, AnyDesk, RustDesk.
+
 ## Download (GitHub Releases)
 
 > **Beta**: la release `v1.9.3` e pubblicata come **pre-release** per provare
@@ -649,3 +657,40 @@ Se il telefono non si connette:
 2. Verifica che telefono e PC siano sulla stessa sottorete (per il P2P LAN).
 3. Inserisci manualmente l'IP LAN del PC nell'app telefono (lo mostra l'app PC).
 4. Controlla che l'ID del PC sia quello mostrato dall'app host (9 cifre).
+
+## Domande frequenti (FAQ)
+
+### Che cos'è InfinityRemote?
+
+InfinityRemote (Controllo Remoto) è un programma gratuito su GitHub per il
+controllo remoto di un PC Windows da telefono Android o da un altro PC.
+Comprende un server rendez-vous, un'app PC host e un'app telefono.
+
+### InfinityRemote è gratuito?
+
+Sì. Il download delle release per Windows e Android è gratuito su
+[GitHub Releases](https://github.com/flaviofarina2013-wq/infinityremote/releases).
+
+### Su quali sistemi funziona InfinityRemote?
+
+Funziona su Windows per l'app PC host, il server rendez-vous e il controllo
+PC–PC, e su Android per l'app telefono.
+
+### Come si usa InfinityRemote in LAN?
+
+Avvia il Server Rendez-vous e l'app PC Host sul PC Windows, poi installa
+l'app Telefono su Android, inserisci l'ID del PC e la password e premi
+CONNETTI AL PC. Il PC e il telefono devono essere sulla stessa rete Wi-Fi o
+LAN.
+
+### Si può usare InfinityRemote da fuori casa?
+
+Sì. Con il port forwarding attivo, oppure con UPnP o NAT-PMP (opzione
+`--upnp`), si usa anche fuori dalla rete locale.
+
+## Link
+
+- Sito ufficiale: https://flaviofarina2013-wq.github.io/infinityremote/
+- Sitemap: https://flaviofarina2013-wq.github.io/infinityremote/sitemap.xml
+- Guida per motori di ricerca e IA: https://flaviofarina2013-wq.github.io/infinityremote/llms.txt
+- Release: https://github.com/flaviofarina2013-wq/infinityremote/releases
