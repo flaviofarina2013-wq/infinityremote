@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InfinityRemote – Controllo remoto di PC da telefono e PC (Windows + Android)</title>
+  <meta name="description" content="InfinityRemote (Controllo Remoto): controlla un PC Windows da telefono Android o da un altro PC. Video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera, P2P con relay. Download gratuito da GitHub.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://flaviofarina2013-wq.github.io/infinityremote/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="it_IT">
+  <meta property="og:site_name" content="InfinityRemote">
+  <meta property="og:title" content="InfinityRemote – Controllo remoto di PC da telefono e PC">
+  <meta property="og:description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera.">
+  <meta property="og:url" content="https://flaviofarina2013-wq.github.io/infinityremote/">
+  <meta name="twitter:card" content="summary">
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.55; color: #1c2430; background: #f5f7fa; }
+    header { background: #16233b; color: #fff; padding: 2.5rem 1.25rem; text-align: center; }
+    header h1 { margin: 0 0 .5rem; font-size: 2rem; }
+    header p { margin: 0; opacity: .9; }
+    main { max-width: 860px; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+    section { background: #fff; border-radius: 10px; padding: 1.25rem 1.5rem; margin: 1rem 0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    h2 { font-size: 1.2rem; margin: 0 0 .6rem; }
+    .cta { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+    .btn { display: inline-block; padding: .65rem 1.1rem; border-radius: 8px; text-decoration: none; font-weight: 600; background: #1f6feb; color: #fff; }
+    .btn.secondary { background: #e8edf4; color: #16233b; }
+    ul { margin: .4rem 0 0; padding-left: 1.2rem; }
+    li { margin: .3rem 0; }
+    footer { text-align: center; font-size: .85rem; color: #5b6675; padding: 1rem; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #10161f; color: #e6eaf0; }
+      section { background: #1a2330; box-shadow: none; }
+      .btn.secondary { background: #263243; color: #e6eaf0; }
+      footer { color: #93a0b1; }
+    }
+  </style>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "InfinityRemote",
+    "alternateName": "Controllo Remoto",
+    "description": "Sistema di controllo remoto: app PC host per Windows, app telefono per Android e server rendez-vous. Video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera.",
+    "operatingSystem": "Windows, Android",
+    "applicationCategory": "Remote Desktop",
+    "inLanguage": "it",
+    "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
+    "codeRepository": "https://github.com/flaviofarina2013-wq/infinityremote",
+    "downloadUrl": "https://github.com/flaviofarina2013-wq/infinityremote/releases",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+  }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>InfinityRemote</h1>
+    <p>Controllo remoto di PC da telefono Android e da un altro PC.</p>
+  </header>
+  <main>
+    <section>
+      <h2>Che cos'è</h2>
+      <p>InfinityRemote (Controllo Remoto) è un progetto su GitHub per controllare un PC Windows da lontano. Comprende un server rendez-vous, un'app PC host con cattura schermo e iniezione di mouse e tastiera, e un'app telefono per Android che mostra il video e invia i comandi. Funziona in LAN Wi-Fi o Ethernet; con il port forwarding attivo si usa anche da fuori casa.</p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/flaviofarina2013-wq/infinityremote/releases">Scarica le release (Windows e Android)</a>
+        <a class="btn secondary" href="https://github.com/flaviofarina2013-wq/infinityremote">Codice su GitHub</a>
+      </div>
+    </section>
+    <section>
+      <h2>Funzioni principali</h2>
+      <ul>
+        <li>Video 1920×1080 con codec H.264, H.265, VP9 e AV1 (encoder hardware AMD AMF, fallback software).</li>
+        <li>Audio del PC con WASAPI loopback in AAC-LC, ~21 ms di latenza.</li>
+        <li>Controllo di mouse e tastiera: touch, trackpad, click, scorrimento e puntatore regolabile.</li>
+        <li>Collegamento P2P diretto in LAN con relay KCP automatico se il P2P non riesce.</li>
+        <li>Collegamenti PC–PC, telefono–PC e telefono host (beta).</li>
+        <li>Modalità LAN predefinita e accesso da fuori casa con UPnP o NAT-PMP (opzione <code>--upnp</code>).</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Download e installazione</h2>
+      <p>Le versioni per Windows (setup con app PC Host e Server Rendez-vous, oppure ZIP portatile) e per telefono Android sono su GitHub Releases. La release più recente è in stato beta. Le istruzioni passo passo sono nel README del repository.</p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/flaviofarina2013-wq/infinityremote/releases">Vai alle release</a>
+        <a class="btn secondary" href="https://github.com/flaviofarina2013-wq/infinityremote#readme">Leggi il README</a>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <p>InfinityRemote · Repository: <a href="https://github.com/flaviofarina2013-wq/infinityremote">github.com/flaviofarina2013-wq/infinityremote</a></p>
+  </footer>
+</body>
+</html>

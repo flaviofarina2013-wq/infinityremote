@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://flaviofarina2013-wq.github.io/infinityremote/sitemap.xml
