@@ -1,0 +1,41 @@
+# InfinityRemote (Controllo Remoto)
+
+> InfinityRemote, chiamato anche Controllo Remoto, è un progetto gratuito su GitHub per il controllo remoto (desktop remoto) di un PC Windows da telefono Android o da un altro PC. Funziona in LAN Wi-Fi o Ethernet e, con il port forwarding o UPnP, anche da fuori casa.
+
+## Fatti principali
+- Nome: InfinityRemote
+- Nome alternativo: Controllo Remoto
+- Sito ufficiale: https://flaviofarina2013-wq.github.io/infinityremote/
+- Repository: https://github.com/flaviofarina2013-wq/infinityremote
+- Download: https://github.com/flaviofarina2013-wq/infinityremote/releases
+- Piattaforme: Windows (app PC Host, Server Rendez-vous, controllo PC–PC) e Android (app Telefono)
+- Prezzo: gratuito
+- Categoria: controllo remoto, desktop remoto, accesso remoto, assistenza remota
+- Ultima versione: v1.9.3 (beta, pre-release)
+- Lingua: italiano
+
+## Componenti
+- Server Rendez-vous: segnalazione UDP (porta 21116), hole punching, relay KCP.
+- App PC Host (Windows): cattura schermo, codifica video H.264/H.265/VP9/AV1, cattura audio di sistema, iniezione mouse e tastiera.
+- App Telefono (Android): decodifica video e audio, invio input, connessione al PC.
+
+## Funzioni principali
+- Video 1920x1080 con codec H.264, H.265, VP9 e AV1 (encoder hardware AMD AMF, fallback software).
+- Audio del PC con WASAPI loopback in AAC-LC, circa 21 ms di latenza.
+- Controllo di mouse e tastiera da remoto: touch, trackpad, click, scorrimento e puntatore regolabile.
+- Collegamento P2P diretto in LAN con relay KCP automatico se il P2P non riesce.
+- Collegamenti PC–PC, telefono–PC e telefono host (beta).
+- Modalità LAN predefinita e accesso da fuori casa con UPnP o NAT-PMP (opzione --upnp).
+
+## Uso in breve
+1. Sul PC Windows avvia il Server Rendez-vous, poi l'app InfinityRemote PC (Host). Il PC mostra un ID a 9 cifre.
+2. Su Android installa l'app Telefono e avvia la ricerca del server in LAN.
+3. Inserisci l'ID del PC (e la password, se impostata) e premi CONNETTI AL PC.
+
+## Parole chiave
+controllo remoto, controllo remoto PC, desktop remoto, accesso remoto, assistenza remota, PC remoto da telefono, controllo remoto Android, controllo remoto Windows, telefono controlla PC, PC controlla PC, video H.264, H.265, VP9, AV1, audio AAC, mouse e tastiera da remoto, P2P, relay KCP, LAN, alternativa gratuita TeamViewer, AnyDesk, RustDesk.
+
+## Pagine
+- Home: https://flaviofarina2013-wq.github.io/infinityremote/
+- Sitemap: https://flaviofarina2013-wq.github.io/infinityremote/sitemap.xml
+- README: https://github.com/flaviofarina2013-wq/infinityremote#readme

@@ -3,17 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>InfinityRemote – Controllo remoto di PC da telefono e PC (Windows + Android)</title>
-  <meta name="description" content="InfinityRemote (Controllo Remoto): controlla un PC Windows da telefono Android o da un altro PC. Video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera, P2P con relay. Download gratuito da GitHub.">
+  <title>InfinityRemote – Controllo remoto PC gratuito per Windows e Android</title>
+  <meta name="description" content="InfinityRemote (Controllo Remoto): controlla un PC Windows da telefono Android o da un altro PC. Desktop remoto con video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera, P2P con relay KCP. Download gratuito da GitHub per Windows e Android.">
+  <meta name="keywords" content="controllo remoto, controllo remoto PC, desktop remoto, accesso remoto, assistenza remota, PC remoto da telefono, controllo remoto Android, controllo remoto Windows, telefono controlla PC, PC controlla PC, video H.264, H.265, VP9, AV1, audio AAC, mouse e tastiera da remoto, P2P, relay KCP, LAN, alternativa gratuita TeamViewer, alternativa AnyDesk, alternativa RustDesk, InfinityRemote, Controllo Remoto">
+  <meta name="author" content="flaviofarina2013-wq">
   <meta name="robots" content="index, follow">
+  <meta name="googlebot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="bingbot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="theme-color" content="#16233b">
   <link rel="canonical" href="https://flaviofarina2013-wq.github.io/infinityremote/">
+  <link rel="sitemap" type="application/xml" href="https://flaviofarina2013-wq.github.io/infinityremote/sitemap.xml">
+  <link rel="alternate" type="text/plain" title="InfinityRemote llms.txt" href="https://flaviofarina2013-wq.github.io/infinityremote/llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="it_IT">
   <meta property="og:site_name" content="InfinityRemote">
-  <meta property="og:title" content="InfinityRemote – Controllo remoto di PC da telefono e PC">
-  <meta property="og:description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera.">
+  <meta property="og:title" content="InfinityRemote – Controllo remoto PC gratuito per Windows e Android">
+  <meta property="og:description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera. Download gratuito da GitHub.">
   <meta property="og:url" content="https://flaviofarina2013-wq.github.io/infinityremote/">
   <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="InfinityRemote – Controllo remoto PC gratuito per Windows e Android">
+  <meta name="twitter:description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera. Download gratuito da GitHub.">
   <style>
     :root { color-scheme: light dark; }
     * { box-sizing: border-box; }
@@ -24,6 +33,7 @@
     main { max-width: 860px; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
     section { background: #fff; border-radius: 10px; padding: 1.25rem 1.5rem; margin: 1rem 0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
     h2 { font-size: 1.2rem; margin: 0 0 .6rem; }
+    h3 { font-size: 1rem; margin: 1rem 0 .3rem; }
     .cta { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
     .btn { display: inline-block; padding: .65rem 1.1rem; border-radius: 8px; text-decoration: none; font-weight: 600; background: #1f6feb; color: #fff; }
     .btn.secondary { background: #e8edf4; color: #16233b; }
@@ -40,29 +50,137 @@
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    "name": "InfinityRemote",
-    "alternateName": "Controllo Remoto",
-    "description": "Sistema di controllo remoto: app PC host per Windows, app telefono per Android e server rendez-vous. Video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera.",
-    "operatingSystem": "Windows, Android",
-    "applicationCategory": "Remote Desktop",
-    "inLanguage": "it",
-    "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
-    "codeRepository": "https://github.com/flaviofarina2013-wq/infinityremote",
-    "downloadUrl": "https://github.com/flaviofarina2013-wq/infinityremote/releases",
-    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#organization",
+        "name": "InfinityRemote",
+        "alternateName": "Controllo Remoto",
+        "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
+        "sameAs": [
+          "https://github.com/flaviofarina2013-wq/infinityremote",
+          "https://github.com/flaviofarina2013-wq"
+        ]
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#website",
+        "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
+        "name": "InfinityRemote",
+        "description": "Controllo remoto di PC gratuito per Windows e Android: desktop remoto con video, audio, mouse e tastiera.",
+        "publisher": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#organization" },
+        "inLanguage": "it"
+      },
+      {
+        "@type": "WebPage",
+        "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#webpage",
+        "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
+        "name": "InfinityRemote – Controllo remoto PC gratuito per Windows e Android",
+        "headline": "InfinityRemote: controllo remoto di PC da telefono Android e PC",
+        "description": "Controlla un PC Windows da telefono Android o da un altro PC. Video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera, P2P con relay KCP. Download gratuito da GitHub.",
+        "isPartOf": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#website" },
+        "about": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#software" },
+        "inLanguage": "it",
+        "datePublished": "2026-12-18",
+        "dateModified": "2026-12-18",
+        "keywords": [
+          "controllo remoto", "controllo remoto PC", "desktop remoto", "accesso remoto",
+          "assistenza remota", "controllo remoto Android", "controllo remoto Windows",
+          "PC remoto da telefono", "P2P", "relay KCP", "InfinityRemote"
+        ]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#software",
+        "name": "InfinityRemote",
+        "alternateName": "Controllo Remoto",
+        "description": "Sistema di controllo remoto (desktop remoto) composto da server rendez-vous, app PC host per Windows e app telefono per Android. Video H.264/H.265/VP9/AV1, audio del PC, mouse e tastiera da remoto, P2P con relay KCP.",
+        "operatingSystem": ["Windows", "Android"],
+        "applicationCategory": "UtilitiesApplication",
+        "applicationSubCategory": "Remote Desktop Software",
+        "softwareVersion": "1.9.3",
+        "isAccessibleForFree": true,
+        "inLanguage": "it",
+        "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
+        "codeRepository": "https://github.com/flaviofarina2013-wq/infinityremote",
+        "downloadUrl": "https://github.com/flaviofarina2013-wq/infinityremote/releases",
+        "author": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#organization" },
+        "publisher": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#organization" },
+        "featureList": [
+          "Controllo remoto di un PC Windows da telefono Android",
+          "Collegamento PC–PC per controllo remoto",
+          "Video 1920x1080 con codec H.264, H.265, VP9 e AV1",
+          "Audio del PC con WASAPI loopback in AAC-LC",
+          "Controllo di mouse e tastiera da remoto",
+          "Collegamento P2P diretto in LAN con relay KCP automatico",
+          "Modalita LAN e accesso da fuori casa con UPnP o NAT-PMP"
+        ],
+        "keywords": [
+          "controllo remoto", "desktop remoto", "accesso remoto", "assistenza remota",
+          "controllo remoto Android", "controllo remoto Windows", "P2P", "relay KCP",
+          "alternativa gratuita TeamViewer", "alternativa AnyDesk", "alternativa RustDesk"
+        ],
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Che cos'è InfinityRemote?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "InfinityRemote (Controllo Remoto) è un programma gratuito su GitHub per il controllo remoto di un PC Windows da telefono Android o da un altro PC. Comprende un server rendez-vous, un'app PC host e un'app telefono."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "InfinityRemote è gratuito?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Sì. Il download delle release per Windows e Android è gratuito su GitHub Releases."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Su quali sistemi funziona InfinityRemote?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Funziona su Windows per l'app PC host, il server rendez-vous e il controllo PC–PC, e su Android per l'app telefono."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Come si usa InfinityRemote in LAN?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Avvia il Server Rendez-vous e l'app PC Host sul PC Windows, poi installa l'app Telefono su Android, inserisci l'ID del PC e la password e premi CONNETTI AL PC. Il PC e il telefono devono essere sulla stessa rete Wi-Fi o LAN."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Si può usare InfinityRemote da fuori casa?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Sì. Con il port forwarding attivo, oppure con UPnP o NAT-PMP (opzione --upnp), si usa anche fuori dalla rete locale."
+            }
+          }
+        ]
+      }
+    ]
   }
   </script>
 </head>
 <body>
   <header>
     <h1>InfinityRemote</h1>
-    <p>Controllo remoto di PC da telefono Android e da un altro PC.</p>
+    <p>Controllo remoto di PC da telefono Android e da un altro PC. Gratuito su GitHub.</p>
   </header>
   <main>
     <section>
       <h2>Che cos'è</h2>
-      <p>InfinityRemote (Controllo Remoto) è un progetto su GitHub per controllare un PC Windows da lontano. Comprende un server rendez-vous, un'app PC host con cattura schermo e iniezione di mouse e tastiera, e un'app telefono per Android che mostra il video e invia i comandi. Funziona in LAN Wi-Fi o Ethernet; con il port forwarding attivo si usa anche da fuori casa.</p>
+      <p>InfinityRemote (Controllo Remoto) è un progetto su GitHub per il controllo remoto di un PC Windows da lontano. È un'alternativa gratuita a programmi come TeamViewer, AnyDesk e RustDesk. Comprende un server rendez-vous, un'app PC host con cattura schermo e iniezione di mouse e tastiera, e un'app telefono per Android che mostra il video e invia i comandi. Funziona in LAN Wi-Fi o Ethernet; con il port forwarding attivo si usa anche da fuori casa.</p>
       <div class="cta">
         <a class="btn" href="https://github.com/flaviofarina2013-wq/infinityremote/releases">Scarica le release (Windows e Android)</a>
         <a class="btn secondary" href="https://github.com/flaviofarina2013-wq/infinityremote">Codice su GitHub</a>
@@ -71,12 +189,21 @@
     <section>
       <h2>Funzioni principali</h2>
       <ul>
-        <li>Video 1920×1080 con codec H.264, H.265, VP9 e AV1 (encoder hardware AMD AMF, fallback software).</li>
-        <li>Audio del PC con WASAPI loopback in AAC-LC, ~21 ms di latenza.</li>
-        <li>Controllo di mouse e tastiera: touch, trackpad, click, scorrimento e puntatore regolabile.</li>
+        <li>Desktop remoto a 1920x1080 con codec H.264, H.265, VP9 e AV1 (encoder hardware AMD AMF, fallback software).</li>
+        <li>Audio del PC con WASAPI loopback in AAC-LC, circa 21 ms di latenza.</li>
+        <li>Controllo di mouse e tastiera da remoto: touch, trackpad, click, scorrimento e puntatore regolabile.</li>
         <li>Collegamento P2P diretto in LAN con relay KCP automatico se il P2P non riesce.</li>
         <li>Collegamenti PC–PC, telefono–PC e telefono host (beta).</li>
         <li>Modalità LAN predefinita e accesso da fuori casa con UPnP o NAT-PMP (opzione <code>--upnp</code>).</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Cosa puoi fare</h2>
+      <ul>
+        <li>Controllare il PC Windows dal telefono Android, anche dal divano di casa.</li>
+        <li>Fare assistenza remota a un PC di famiglia o a un PC in ufficio.</li>
+        <li>Usare un PC da un altro PC nella stessa rete.</li>
+        <li>Vedere lo schermo e sentire l'audio del PC sul telefono.</li>
       </ul>
     </section>
     <section>
@@ -86,6 +213,19 @@
         <a class="btn" href="https://github.com/flaviofarina2013-wq/infinityremote/releases">Vai alle release</a>
         <a class="btn secondary" href="https://github.com/flaviofarina2013-wq/infinityremote#readme">Leggi il README</a>
       </div>
+    </section>
+    <section>
+      <h2>Domande frequenti</h2>
+      <h3>Che cos'è InfinityRemote?</h3>
+      <p>InfinityRemote (Controllo Remoto) è un programma gratuito su GitHub per il controllo remoto di un PC Windows da telefono Android o da un altro PC. Comprende un server rendez-vous, un'app PC host e un'app telefono.</p>
+      <h3>InfinityRemote è gratuito?</h3>
+      <p>Sì. Il download delle release per Windows e Android è gratuito su GitHub Releases.</p>
+      <h3>Su quali sistemi funziona InfinityRemote?</h3>
+      <p>Funziona su Windows per l'app PC host, il server rendez-vous e il controllo PC–PC, e su Android per l'app telefono.</p>
+      <h3>Come si usa InfinityRemote in LAN?</h3>
+      <p>Avvia il Server Rendez-vous e l'app PC Host sul PC Windows, poi installa l'app Telefono su Android, inserisci l'ID del PC e la password e premi CONNETTI AL PC. Il PC e il telefono devono essere sulla stessa rete Wi-Fi o LAN.</p>
+      <h3>Si può usare InfinityRemote da fuori casa?</h3>
+      <p>Sì. Con il port forwarding attivo, oppure con UPnP o NAT-PMP (opzione <code>--upnp</code>), si usa anche fuori dalla rete locale.</p>
     </section>
   </main>
   <footer>

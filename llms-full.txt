@@ -1,0 +1,41 @@
+# InfinityRemote (Controllo Remoto) - testo completo
+
+Fonte: https://flaviofarina2013-wq.github.io/infinityremote/
+Repository: https://github.com/flaviofarina2013-wq/infinityremote
+Release: https://github.com/flaviofarina2013-wq/infinityremote/releases
+
+## Che cos'è
+InfinityRemote (Controllo Remoto) è un progetto su GitHub per il controllo remoto di un PC Windows da lontano. È un'alternativa gratuita a programmi come TeamViewer, AnyDesk e RustDesk. Comprende un server rendez-vous, un'app PC host con cattura schermo e iniezione di mouse e tastiera, e un'app telefono per Android che mostra il video e invia i comandi. Funziona in LAN Wi-Fi o Ethernet; con il port forwarding attivo si usa anche da fuori casa.
+
+## Funzioni principali
+- Desktop remoto a 1920x1080 con codec H.264, H.265, VP9 e AV1 (encoder hardware AMD AMF, fallback software).
+- Audio del PC con WASAPI loopback in AAC-LC, circa 21 ms di latenza.
+- Controllo di mouse e tastiera da remoto: touch, trackpad, click, scorrimento e puntatore regolabile.
+- Collegamento P2P diretto in LAN con relay KCP automatico se il P2P non riesce.
+- Collegamenti PC–PC, telefono–PC e telefono host (beta).
+- Modalità LAN predefinita e accesso da fuori casa con UPnP o NAT-PMP (opzione --upnp).
+
+## Cosa puoi fare
+- Controllare il PC Windows dal telefono Android, anche dal divano di casa.
+- Fare assistenza remota a un PC di famiglia o a un PC in ufficio.
+- Usare un PC da un altro PC nella stessa rete.
+- Vedere lo schermo e sentire l'audio del PC sul telefono.
+
+## Download e installazione
+Le versioni per Windows (setup con app PC Host e Server Rendez-vous, oppure ZIP portatile) e per telefono Android sono su GitHub Releases. La release più recente è in stato beta. Le istruzioni passo passo sono nel README del repository.
+
+## Domande frequenti
+### Che cos'è InfinityRemote?
+InfinityRemote (Controllo Remoto) è un programma gratuito su GitHub per il controllo remoto di un PC Windows da telefono Android o da un altro PC. Comprende un server rendez-vous, un'app PC host e un'app telefono.
+
+### InfinityRemote è gratuito?
+Sì. Il download delle release per Windows e Android è gratuito su GitHub Releases.
+
+### Su quali sistemi funziona InfinityRemote?
+Funziona su Windows per l'app PC host, il server rendez-vous e il controllo PC–PC, e su Android per l'app telefono.
+
+### Come si usa InfinityRemote in LAN?
+Avvia il Server Rendez-vous e l'app PC Host sul PC Windows, poi installa l'app Telefono su Android, inserisci l'ID del PC e la password e premi CONNETTI AL PC. Il PC e il telefono devono essere sulla stessa rete Wi-Fi o LAN.
+
+### Si può usare InfinityRemote da fuori casa?
+Sì. Con il port forwarding attivo, oppure con UPnP o NAT-PMP (opzione --upnp), si usa anche fuori dalla rete locale.
