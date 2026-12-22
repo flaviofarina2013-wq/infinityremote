@@ -40,6 +40,10 @@ const easeOutExpo = (p) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
 const easeOutCubic = (p) => 1 - Math.pow(1 - p, 3);
 const easeOutBack = (p, c = 2.0) => 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2);
 const impulso = (t, t0, a, k) => (t >= t0 ? a * Math.exp(-(t - t0) * k) : 0);
+const pulso = (t, t0, dur) => {
+  const p = (t - t0) / dur;
+  return p > 0 && p < 1 ? Math.sin(Math.PI * p) : 0;
+};
 
 function texture(w, h, disegna) {
   const c = document.createElement('canvas');
@@ -170,15 +174,42 @@ export function avvia() {
   // Il desktop disegnato sullo schermo: finestre, barra e puntatore.
   function desktop() {
     const g = new THREE.Group();
+    let seme = 7;
+    const aCaso = () => {
+      seme = (seme * 16807) % 2147483647;
+      return seme / 2147483647;
+    };
     for (const [cx, cy, w, h] of FINESTRE) {
       const f = contorno(w, h, mFinestra);
       f.position.set(cx, cy, 0);
       g.add(f);
-      const t = segmento(-w / 2, h / 2 - 0.15, w / 2, h / 2 - 0.15, mLinea);
+      // Barra del titolo: tre pallini (il primo lime) e la riga di separazione.
+      const t = segmento(-w / 2 + 0.56, h / 2 - 0.17, w / 2 - 0.04, h / 2 - 0.17, mLinea);
       t.position.set(cx, cy, 0);
       g.add(t);
+      for (let d = 0; d < 3; d++) {
+        const pallino = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.07), d === 0 ? mLime : mFinestra);
+        pallino.position.set(cx - w / 2 + 0.16 + d * 0.13, cy + h / 2 - 0.17, 0.001);
+        g.add(pallino);
+      }
+      // Righe di testo dentro la finestra, di lunghezza variabile.
+      for (let y = h / 2 - 0.45; y > -h / 2 + 0.22; y -= 0.2) {
+        const len = (w - 0.46) * (0.35 + aCaso() * 0.55);
+        const riga = segmento(-w / 2 + 0.22, y, -w / 2 + 0.22 + len, y, mLinea);
+        riga.position.set(cx, cy, 0);
+        g.add(riga);
+      }
     }
+    // Barra delle applicazioni: pulsante di avvio, riga e iconcine a destra.
     g.add(segmento(-3.05, -1.64, 3.05, -1.64, mLinea));
+    const avvio = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), mLime);
+    avvio.position.set(-2.93, -1.57, 0.001);
+    g.add(avvio);
+    for (let d = 0; d < 3; d++) {
+      const icona = new THREE.Mesh(new THREE.PlaneGeometry(0.065, 0.065), mFinestra);
+      icona.position.set(2.76 + d * 0.12, -1.57, 0.001);
+      g.add(icona);
+    }
     const p = cursore();
     p.scale.setScalar(1.3);
     g.add(p);
@@ -209,7 +240,27 @@ export function avvia() {
   collo.position.set(0, -2.13, 0.02);
   const piede = scatola(2.5, 0.08, 1.0);
   piede.position.set(0, -2.57, 0.1);
-  monitor.add(schermoM, luceM, corniceM, scrivania.gruppo, scansione, collo, piede);
+  // Firma sul bordo inferiore, LED di accensione e lampo quando lo schermo parte.
+  const texFirma = texture(512, 64, (g, w, h) => {
+    g.fillStyle = '#9c9ca5';
+    g.font = '700 30px "Cascadia Mono", Consolas, monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('I N F I N I T Y R E M O T E', w / 2, h / 2 + 2);
+  });
+  const firma = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.45, 0.18),
+    new THREE.MeshBasicMaterial({ map: texFirma, transparent: true, opacity: 0.7, depthWrite: false })
+  );
+  firma.position.set(0, -1.66, 0.163);
+  const led = new THREE.Mesh(new THREE.PlaneGeometry(0.045, 0.045), new THREE.MeshBasicMaterial({ color: C.lime }));
+  led.position.set(2.6, -1.66, 0.163);
+  const accendiM = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.4, 5.8),
+    new THREE.MeshBasicMaterial({ map: texBagliore, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
+  );
+  accendiM.position.z = 0.178;
+  monitor.add(schermoM, luceM, corniceM, scrivania.gruppo, scansione, collo, piede, firma, led, accendiM);
   monitor.position.set(MON.x, MON.y, MON.z);
   monitor.rotation.y = MON.ry;
   mondo.add(monitor);
@@ -262,7 +313,21 @@ export function avvia() {
   const piano = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.85), new THREE.MeshBasicMaterial({ map: texTastiera }));
   piano.rotation.x = -Math.PI / 2;
   piano.position.set(0, 0.103, 0.55);
-  portatile.add(base, piano);
+  // Luce della tastiera e pozza di luce sul piano d'appoggio.
+  const luceTastiera = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.5, 2.9),
+    new THREE.MeshBasicMaterial({ map: texBagliore, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending })
+  );
+  luceTastiera.rotation.x = -Math.PI / 2;
+  luceTastiera.position.set(0, 0.107, 0.55);
+  portatile.add(base, piano, luceTastiera);
+  const baglioreL = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.8, 4.8),
+    new THREE.MeshBasicMaterial({ map: texBagliore, transparent: true, opacity: 0.9, depthWrite: false })
+  );
+  baglioreL.rotation.x = -Math.PI / 2;
+  baglioreL.position.set(LAP.x + 0.2, FLOOR_Y + 0.015, LAP.z + 1.1);
+  scena.add(baglioreL);
 
   const cerniera = new THREE.Group();
   cerniera.position.set(0, 0.1, -0.95);
@@ -282,7 +347,12 @@ export function avvia() {
   mini.gruppo.scale.setScalar(0.64);
   mini.gruppo.position.set(0, 1.42, 0.092);
   mini.puntatore.scale.setScalar(1.83);
-  cerniera.add(lastraLid, schermoL, aloneL, corniceL, mini.gruppo);
+  const accendiL = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.0, 3.9),
+    new THREE.MeshBasicMaterial({ map: texBagliore, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
+  );
+  accendiL.position.set(0, 1.42, 0.095);
+  cerniera.add(lastraLid, schermoL, aloneL, corniceL, mini.gruppo, accendiL);
   portatile.add(cerniera);
   portatile.position.set(LAP.x, LAP.y, LAP.z);
   portatile.rotation.y = LAP.ry;
@@ -347,6 +417,12 @@ export function avvia() {
   const lineaParola = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.045), new THREE.MeshBasicMaterial({ color: C.lime, fog: false }));
   lineaParola.position.set(0, -0.96, 0);
   parola.add(lineaParola);
+  const aloneParola = new THREE.Mesh(
+    new THREE.PlaneGeometry(17, 5.4),
+    new THREE.MeshBasicMaterial({ map: texBagliore, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false })
+  );
+  aloneParola.position.set(0, 0.1, -0.6);
+  parola.add(aloneParola);
   mondo.add(parola);
 
   // --- Archi tra i due PC: il video va dal monitor al portatile, i comandi tornano indietro ---
@@ -454,15 +530,23 @@ export function avvia() {
   );
   scena.add(polvere);
 
-  // --- Effetti dell'entrata: onda d'urto, lampo e scintille ---
-  const onda = new THREE.Mesh(
-    new THREE.RingGeometry(0.94, 0.975, 96),
-    new THREE.MeshBasicMaterial({ color: C.lime, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })
-  );
-  onda.rotation.x = -Math.PI / 2;
-  onda.position.set(0.3, FLOOR_Y + 0.02, 0.5);
-  onda.visible = false;
-  scena.add(onda);
+  // --- Effetti dell'entrata: onde d'urto, lampo e scintille ---
+  const ONDE = [
+    { x: 0.6, z: 0.4, t0: 0.02, dur: 1.15, max: 13, op: 0.8 },
+    { x: MON.x, z: 0.5, t0: 0.9, dur: 0.9, max: 7.5, op: 0.65 },
+    { x: LAP.x, z: LAP.z, t0: 1.14, dur: 0.8, max: 5, op: 0.65 },
+  ];
+  const onde = ONDE.map((o) => {
+    const m = new THREE.Mesh(
+      new THREE.RingGeometry(0.94, 0.975, 96),
+      new THREE.MeshBasicMaterial({ color: C.lime, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(o.x, FLOOR_Y + 0.02, o.z);
+    m.visible = false;
+    scena.add(m);
+    return m;
+  });
 
   const lampo = new THREE.Sprite(
     new THREE.SpriteMaterial({ map: texAlone, color: C.lime, transparent: true, opacity: 0, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
@@ -574,10 +658,16 @@ export function avvia() {
   let py = 0;
 
   function disegna(t) {
-    // --- Regia dell'entrata ---
-    const eC = easeOutExpo(clamp01(t / 1.35));
-    camera.position.set(VISTA_X, 2.35, dist * (1 + 0.5 * (1 - eC)));
-    camera.lookAt(VISTA_X, VISTA_Y, 0);
+    // --- Regia: la camera arriva da destra, dall'alto, inclinata, e si assesta ---
+    const eC = easeOutExpo(clamp01(t / 1.5));
+    const fuori = 1 - eC;
+    camera.position.set(
+      VISTA_X + 2.6 * fuori + Math.sin(t * 0.11) * 0.4 * eC,
+      2.35 + 2.5 * fuori + Math.sin(t * 0.083 + 1) * 0.14 * eC,
+      dist * (1 + 0.45 * fuori)
+    );
+    camera.lookAt(VISTA_X + 0.5 * fuori, VISTA_Y + 0.35 * fuori, 0);
+    camera.rotateZ(0.1 * fuori);
 
     // La scritta esplode dal centro: le lettere partono vicine, volano al loro posto e rimbalzano.
     for (let i = 0; i < lettere.length; i++) {
@@ -599,6 +689,7 @@ export function avvia() {
     lineaParola.visible = pL0 > 0;
     lineaParola.scale.x = Math.max(0.001, easeOutBack(pL0, 1.4) * 9.3);
     parola.position.y = WORD.y + Math.sin(t * 0.55) * 0.05;
+    aloneParola.material.opacity = 0.2 * clamp01((t - 0.6) / 0.6) + 0.6 * pulso(t, 0.36, 0.7) + 0.04 * Math.sin(t * 0.9) * eC;
 
     // Il monitor arriva da sinistra, il portatile da destra.
     const pM = clamp01((t - 0.48) / 0.62);
@@ -618,12 +709,23 @@ export function avvia() {
       portatile.scale.setScalar(0.4 + 0.6 * easeOutBack(pP, 1.6));
     }
 
-    // Onda d'urto sul pavimento, lampo e scintille all'avvio.
-    const pO = clamp01((t - 0.02) / 1.1);
-    onda.visible = pO > 0 && pO < 1;
-    if (onda.visible) {
-      onda.scale.setScalar(1 + 13 * easeOutCubic(pO));
-      onda.material.opacity = 0.8 * Math.pow(1 - pO, 3);
+    // Il coperchio del portatile si apre dopo l'atterraggio, con un rimbalzo.
+    const pCoperchio = clamp01((t - 0.92) / 0.52);
+    cerniera.rotation.x = 1.35 + (-0.3 - 1.35) * easeOutBack(pCoperchio, 1.3);
+
+    // Schermi che si accendono con un lampo quando i due PC atterrano.
+    accendiM.material.opacity = pulso(t, 0.88, 0.45);
+    accendiL.material.opacity = pulso(t, 1.05, 0.45);
+
+    // Onde d'urto sul pavimento, lampo e scintille all'avvio.
+    for (let i = 0; i < onde.length; i++) {
+      const o = ONDE[i];
+      const pO = clamp01((t - o.t0) / o.dur);
+      const m = onde[i];
+      m.visible = pO > 0 && pO < 1;
+      if (!m.visible) continue;
+      m.scale.setScalar(1 + o.max * easeOutCubic(pO));
+      m.material.opacity = o.op * Math.pow(1 - pO, 3);
     }
     const pF = clamp01(t / 0.6);
     lampo.visible = pF < 1;
@@ -645,22 +747,22 @@ export function avvia() {
       scoppio.material.opacity = 0.9 * Math.pow(1 - pS, 1.5);
     }
 
-    // Gli archi si disegnano dopo che i due PC sono entrati.
+    // Gli archi si disegnano dopo che i due PC sono entrati e il portatile è aperto.
     for (let i = 0; i < fili.length; i++) {
-      const pa = clamp01((t - 0.85 - i * 0.05) / 0.55);
+      const pa = clamp01((t - 1.2 - i * 0.05) / 0.55);
       fili[i].geometry.setDrawRange(0, Math.floor((PUNTI_ARCO + 1) * easeOutCubic(pa)));
     }
     for (let i = 0; i < filiComando.length; i++) {
-      const pa = clamp01((t - 1.2 - i * 0.08) / 0.55);
+      const pa = clamp01((t - 1.45 - i * 0.08) / 0.55);
       filiComando[i].geometry.setDrawRange(0, Math.floor((PUNTI_ARCO + 1) * easeOutCubic(pa)));
     }
 
     // --- Scena viva ---
-    const pCornici = clamp01((t - 1.1) / 0.6);
+    const pCornici = clamp01((t - 1.45) / 0.5);
     cornici.visible = bagliori.visible = pCornici > 0;
     if (pCornici > 0) aggiornaCornici(t, pCornici);
 
-    const pCom = clamp01((t - 1.25) / 0.6);
+    const pCom = clamp01((t - 1.6) / 0.5);
     comandi.visible = pCom > 0;
     if (pCom > 0) {
       let n = 0;
@@ -683,9 +785,10 @@ export function avvia() {
     scrivania.puntatore.position.set(cx, cy, 0.004);
     mini.puntatore.position.set(cx, cy, 0.004);
 
-    // Riga di scansione sul monitor, come l'acquisizione del video.
+    // Riga di scansione sul monitor e LED di accensione che pulsa.
+    led.scale.setScalar(1 + 0.3 * Math.sin(t * 2.4));
     const sf = (t % 4) / 2.2;
-    if (sf < 1 && t > 1.3) {
+    if (sf < 1 && t > 1.5) {
       scansione.position.y = 1.58 - 3.15 * sf;
       scansione.material.opacity = Math.sin(Math.PI * sf) * 0.55;
     } else {

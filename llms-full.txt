@@ -47,9 +47,6 @@ Sì. Non ci sono account, abbonamenti o acquisti. Le versioni per Windows e Andr
 ### Serve un account?
 No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli.
 
-### Funziona senza Internet?
-Sì, se PC e telefono sono sulla stessa rete locale, in Wi-Fi o via cavo. Il server e il PC si parlano in LAN.
-
 ### Si può usare da fuori casa?
 Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione --upnp il server la apre sul router. Se il provider usa CGNAT non funziona.
 
