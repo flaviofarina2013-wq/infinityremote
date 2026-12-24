@@ -12,7 +12,7 @@
 - Prezzo: gratuito
 - Categoria: controllo remoto, desktop remoto, accesso remoto, assistenza remota
 - Ultima versione: v1.9.3 (beta, pre-release)
-- Lingua: italiano
+- Lingua: italiano (anche inglese, spagnolo e francese: ?lang=en, ?lang=es, ?lang=fr)
 
 ## Componenti
 - Server Rendez-vous: segnalazione UDP (porta 21116), hole punching, relay KCP.
@@ -31,6 +31,14 @@
 1. Sul PC Windows avvia il Server Rendez-vous, poi l'app InfinityRemote PC (Host). Il PC mostra un ID a 9 cifre.
 2. Su Android installa l'app Telefono e avvia la ricerca del server in LAN.
 3. Inserisci l'ID del PC (e la password, se impostata) e premi CONNETTI AL PC.
+
+## Modelli 3D
+La scena 3D del sito usa modelli costruiti in Blender ed esportati in GLB, scaricabili dalla pagina:
+- Progetto Blender: https://flaviofarina2013-wq.github.io/infinityremote/modelli/infinityremote-modelli.blend
+- PC Host: https://flaviofarina2013-wq.github.io/infinityremote/modelli/host.glb
+- Controller PC: https://flaviofarina2013-wq.github.io/infinityremote/modelli/controller-pc.glb
+- Telefono controller: https://flaviofarina2013-wq.github.io/infinityremote/modelli/telefono.glb
+- Server rendez-vous: https://flaviofarina2013-wq.github.io/infinityremote/modelli/prisma.glb
 
 ## Parole chiave
 controllo remoto, controllo remoto PC, desktop remoto, accesso remoto, assistenza remota, PC remoto da telefono, controllo remoto Android, controllo remoto Windows, telefono controlla PC, PC controlla PC, video H.264, H.265, VP9, AV1, audio AAC, mouse e tastiera da remoto, P2P, relay KCP, LAN, alternativa gratuita TeamViewer, AnyDesk, RustDesk.
