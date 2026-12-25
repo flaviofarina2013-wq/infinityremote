@@ -10,7 +10,7 @@ const calmo = matchMedia('(prefers-reduced-motion:reduce)').matches; doc.classLi
 const nota = l => LINGUE.some(([i]) => i === l) ? l : null;
 function linguaIniziale() { const p = nota(new URLSearchParams(location.search).get('lang')?.toLowerCase()); if (p) return p; try { const s = nota(localStorage.getItem('ir-lingua')); if (s) return s; } catch { /* memoria non disponibile */ } return nota((navigator.language || 'it').slice(0, 2).toLowerCase()) || 'it'; }
 
-let lingua = 'it', t = testi.it, abo = null, lab = null, scena = null, su = 0;
+let ricordo = 0, lingua = 'it', t = testi.it, abo = null, lab = null, scena = null, su = 0;
 const campo = creaCampo(calmo), nome = creaNome(calmo), suono = creaSuono(), parole = () => t.viaggio.tappe.map(v => v[0]);
 let apertura = doc.classList.contains('apertura') && !calmo && scrollY < 60; if (!apertura) doc.classList.remove('apertura');
 const apri = () => { if (!apertura) return; apertura = false; doc.classList.remove('apertura'); campo.allaga($('#inizio'), 'cobalto', innerWidth / 2, innerHeight / 2); campo.onda(innerWidth / 2, innerHeight / 2); suono.boato(); };
@@ -34,6 +34,18 @@ function monta(l, primo) {
   /* musica e figure dei download */
   const bs = $('#suono'); bs.setAttribute('aria-pressed', suono.acceso); on(bs, 'click', () => { const a = suono.alterna(); bs.setAttribute('aria-pressed', a); if (a) setTimeout(() => suono.boato(), 120); });
   $$('.file a').forEach((a, i) => { const f = v => () => { if (scena) scena.com.figura = v; }; on(a, 'pointerenter', f(i < 2 ? 1 : 2)); on(a, 'pointerleave', f(-1)); on(a, 'focus', f(i < 2 ? 1 : 2)); on(a, 'blur', f(-1)); });
+
+  /* minigioco */
+  const dl = $('#partita'), ar = $('.arena', dl), es = $('#g-esito'), leggi = () => { try { return +localStorage.getItem('ir-record') || 0; } catch { return ricordo; } }, segna = v => { ricordo = v; try { localStorage.setItem('ir-record', v); } catch { /* */ } }, nf = n => n.toLocaleString(lingua), mostra = () => { $('#record').textContent = nf(leggi()); }; mostra();
+  const vite = n => { const v = $('#g-vite'); v.dataset.n = n; v.setAttribute('aria-label', `${v.dataset.nome}: ${n}`); }, punti = s => { $('#g-punti').textContent = nf(s.punti); $('#g-combo').textContent = s.combo > 1 ? '×' + s.combo : ''; }; let serie = 0, tCon = 0;
+  const parti = () => { es.hidden = true; $('#g-punti').textContent = '0'; $('#g-combo').textContent = ''; vite(3); serie = 0; const c = $('#g-consiglio'); c.classList.remove('via'); clearTimeout(tCon); tCon = setTimeout(() => c.classList.add('via'), 3400); suono.boato(); ar.focus();
+    scena.gioca({ preso: s => { punti(s); suono.preso(serie++); }, porta: s => { punti(s); suono.porta(); }, vita: s => { punti(s); vite(s.vite); suono.taglia(false); }, urto: s => { punti(s); vite(s.vite); serie = 0; suono.urto(); try { navigator.vibrate?.(60); } catch { /* */ } },
+      fine: s => { const r = leggi(), n = s.punti > r; if (n) segna(s.punti); $('#e-punti').textContent = nf(s.punti); $('#e-porte').textContent = nf(s.porte); $('#e-record').textContent = nf(Math.max(r, s.punti)); $('#g-nuovo').hidden = !n; mostra(); setTimeout(() => { if (dl.open && scena?.gioco.s?.fine) { es.hidden = false; $('#g-ancora').focus(); } }, 900); } }); };
+  on($('#gioca'), 'click', () => { if (!scena) return; doc.classList.add('in-gioco'); dl.showModal(); $('#g-suono').setAttribute('aria-pressed', suono.acceso); parti(); });
+  on(dl, 'close', () => { clearTimeout(tCon); scena?.finito(); doc.classList.remove('in-gioco'); $('#suono').setAttribute('aria-pressed', suono.acceso); $('#gioca').focus({ preventScroll: true }); }); on($('#g-esci'), 'click', () => dl.close()); on($('#g-torna'), 'click', () => dl.close()); on($('#g-ancora'), 'click', parti);
+  on($('#g-suono'), 'click', () => { $('#g-suono').setAttribute('aria-pressed', suono.alterna()); ar.focus(); });
+  let dito = null; on(ar, 'pointerdown', e => { if (e.pointerType === 'mouse') return; dito = [e.clientX, e.clientY]; ar.setPointerCapture(e.pointerId); }); on(ar, 'pointermove', e => { const g = scena?.gioco; if (!g?.attivo) return; if (e.pointerType === 'mouse') g.vai(e.clientX / innerWidth * 2 - 1, 1.12 - e.clientY / innerHeight * 1.24); else if (dito) { g.sposta(e.clientX - dito[0], e.clientY - dito[1], innerHeight); dito = [e.clientX, e.clientY]; } }); for (const k of ['pointerup', 'pointercancel']) on(ar, k, () => { dito = null; });
+  const TA = { ArrowLeft: 's', ArrowRight: 'd', ArrowUp: 'su', ArrowDown: 'giu', a: 's', d: 'd', w: 'su', s: 'giu' }; for (const [k, v] of [['keydown', true], ['keyup', false]]) on(dl, k, e => { const c = TA[e.key] || TA[e.key.toLowerCase()]; if (c && es.hidden) { e.preventDefault(); scena?.gioco.tasto(c, v); } });
 
   /* menu e lingua */
   const te = $('.testata'), bm = $('.apri-menu'); const menu = a => { te.classList.toggle('aperta', a); bm.setAttribute('aria-expanded', a); bm.textContent = a ? bm.dataset.chiudi : bm.dataset.apri; doc.style.overflow = a ? 'hidden' : ''; };
@@ -59,10 +71,10 @@ function monta(l, primo) {
 
 let passi = -1; const attivo = () => { const p = scena?.info.passo ?? 0; if (scena) $$('.tacche i').forEach((e, i) => e.style.setProperty('--v', Math.min(1, Math.max(0, p + scena.info.sub - i - 1)))); const q = Math.min(3, p); if (q === passi) return; passi = q; $$('.passo').forEach(e => { const n = +e.dataset.passo; e.classList.toggle('attivo', n === q); e.classList.toggle('passata', n < q); }); };
 let didas = -1; const racconto = () => { if (!scena?.info.volo) return; const q = scena.info.q, i = q < .17 ? 0 : q < .42 ? 1 : q < .65 ? 2 : q < .9 ? 3 : 4; if (i === didas) return; didas = i; $$('.scritta').forEach((e, k) => e.classList.toggle('attiva', k === i)); if (scena.info.dentro) suono.tocco(); };
-const umore = { eroe: .5, intro: .3, p1: .35, p2: .4, p3: .5, p4: .62, rete: .55, limiti: .2, scarica: .6, modelli: .4, domande: .3, piede: .6 };
+const umore = { eroe: .5, intro: .3, p1: .35, p2: .4, p3: .5, p4: .62, rete: .55, gioco: .7, limiti: .2, scarica: .6, modelli: .4, domande: .3, piede: .6 };
 let vociNav = ''; const nav = () => { let id = ''; for (const s of $$('main>section[id]')) if (s.getBoundingClientRect().top < innerHeight * .4) id = s.id; if (id === vociNav) return; vociNav = id; $$('#menu a').forEach(a => a.getAttribute('href') === '#' + id ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current')); };
 
-function ciclo(ora) { requestAnimationFrame(ciclo); su = scrollY; if (!scena?.info.dentro) { campo.disegna(ora, su); nome.passo(ora, su); } lab?.(ora); if (scena) { scena.passo(ora); attivo(); racconto(); if (suono.acceso) suono.ambiente(scena.info.dentro ? .8 + scena.info.q * .2 : umore[scena.info.nome] ?? .34); } }
+function ciclo(ora) { requestAnimationFrame(ciclo); su = scrollY; const inG = scena?.gioco.attivo; if (!scena?.info.dentro && !inG) { campo.disegna(ora, su); nome.passo(ora, su); } if (!inG) lab?.(ora); if (scena) { scena.passo(ora); attivo(); racconto(); if (suono.acceso) suono.ambiente(inG ? 1 : scena.info.dentro ? .8 + scena.info.q * .2 : umore[scena.info.nome] ?? .34); } }
 let largPrec = innerWidth, altPrec = innerHeight;
 const rimisura = () => { campo.misura(); nome.misura(); scena?.layout(); };
 addEventListener('resize', () => { if (innerWidth === largPrec && Math.abs(innerHeight - altPrec) < 140) return; largPrec = innerWidth; altPrec = innerHeight; rimisura(); });

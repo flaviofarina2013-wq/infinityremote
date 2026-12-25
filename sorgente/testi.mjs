@@ -252,6 +252,22 @@ export default {
         [ 'COMANDI', 'Tocchi, mouse e tastiera fanno la strada inversa.' ]
       ],
       fine: [ 'Arrivato', 'Il desktop del PC è sul telefono.' ]
+    },
+    gioco: {
+      titolo: 'Porta aperta',
+      intro: 'Un minigioco. Sei il cursore: vola nel collegamento, passa dalle porte aperte e raccogli i pixel. Hai tre tentativi.',
+      come: 'Sul telefono trascina il dito. Sul PC usa il mouse o le frecce.',
+      gioca: 'Gioca',
+      punti: 'Punti',
+      record: 'Record',
+      porte: 'Porte',
+      vite: 'Tentativi',
+      esci: 'Esci',
+      suggerimento: 'Muoviti e passa dalle porte lime',
+      fine: 'Porta chiusa',
+      nuovo: 'Nuovo record!',
+      ancora: 'Rigioca',
+      torna: 'Torna al sito'
     }
   },
   en: {
@@ -502,6 +518,22 @@ export default {
         [ 'CONTROLS', 'Touches, mouse and keyboard travel the other way.' ]
       ],
       fine: [ 'Arrived', 'The PC desktop is on the phone.' ]
+    },
+    gioco: {
+      titolo: 'Open port',
+      intro: 'A minigame. You are the cursor: fly along the connection, go through the open ports and collect the pixels. You have three tries.',
+      come: 'On a phone, drag your finger. On a PC, use the mouse or the arrow keys.',
+      gioca: 'Play',
+      punti: 'Score',
+      record: 'Best',
+      porte: 'Ports',
+      vite: 'Tries',
+      esci: 'Exit',
+      suggerimento: 'Move and go through the lime ports',
+      fine: 'Port closed',
+      nuovo: 'New best!',
+      ancora: 'Play again',
+      torna: 'Back to the site'
     }
   },
   es: {
@@ -760,6 +792,22 @@ export default {
         [ 'CONTROL', 'Los toques, el ratón y el teclado hacen el camino inverso.' ]
       ],
       fine: [ 'Ha llegado', 'El escritorio del PC está en el teléfono.' ]
+    },
+    gioco: {
+      titolo: 'Puerto abierto',
+      intro: 'Un minijuego. Eres el cursor: vuela por la conexión, pasa por los puertos abiertos y recoge los píxeles. Tienes tres intentos.',
+      come: 'En el teléfono, arrastra el dedo. En el PC, usa el ratón o las flechas.',
+      gioca: 'Jugar',
+      punti: 'Puntos',
+      record: 'Récord',
+      porte: 'Puertos',
+      vite: 'Intentos',
+      esci: 'Salir',
+      suggerimento: 'Muévete y pasa por los puertos lima',
+      fine: 'Puerto cerrado',
+      nuovo: '¡Nuevo récord!',
+      ancora: 'Jugar otra vez',
+      torna: 'Volver al sitio'
     }
   },
   fr: {
@@ -1014,6 +1062,22 @@ export default {
         [ 'CONTRÔLE', 'Les gestes, la souris et le clavier font le chemin inverse.' ]
       ],
       fine: [ 'Arrivée', 'Le bureau du PC est sur le téléphone.' ]
+    },
+    gioco: {
+      titolo: 'Port ouvert',
+      intro: 'Un mini-jeu. Vous êtes le curseur : volez dans la connexion, passez par les ports ouverts et ramassez les pixels. Vous avez trois essais.',
+      come: 'Sur téléphone, faites glisser le doigt. Sur PC, utilisez la souris ou les flèches.',
+      gioca: 'Jouer',
+      punti: 'Score',
+      record: 'Record',
+      porte: 'Ports',
+      vite: 'Essais',
+      esci: 'Quitter',
+      suggerimento: 'Bougez et passez par les ports citron vert',
+      fine: 'Port fermé',
+      nuovo: 'Nouveau record !',
+      ancora: 'Rejouer',
+      torna: 'Retour au site'
     }
   }
 };

@@ -144,6 +144,22 @@ export function contenuto(t) {
     `<div class="porta" id="porta" data-stato="chiusa"><canvas aria-hidden="true"></canvas><span>${l.fuori.internet}</span><span>${l.fuori.router}<br>UDP 21116</span><span>${l.fuori.pc}</span></div>`, 'giro')}
 </section>
 
+<section id="gioco" class="gioca" data-campo="cobalto" aria-labelledby="t-gio">
+  <div class="duo"><header><h2 id="t-gio">${tit(t.gioco.titolo)}</h2><p>${t.gioco.intro}</p><p>${t.gioco.come}</p>
+    <div class="gioca-via"><button class="tasto pieno grande" id="gioca" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1h3v2h3v2h3v2h2v2h-2v2H9v2H6v2H3z"/></svg><b>${t.gioco.gioca}</b></button><p class="record">${t.gioco.record} <output id="record">0</output></p></div></header>
+    <div class="zona zona-gioco" data-zona="gioco" aria-hidden="true"></div></div>
+  <dialog id="partita" aria-labelledby="t-gio">
+    <div class="arena" tabindex="0" autofocus></div>
+    <div class="quadro"><p class="q-punti"><span class="nascosto">${t.gioco.punti}</span><output id="g-punti">0</output><b id="g-combo"></b></p>
+      <p class="q-vite" id="g-vite" role="img" aria-label="${t.gioco.vite}: 3" data-n="3" data-nome="${t.gioco.vite}"><i></i><i></i><i></i></p>
+      <button type="button" class="suono" id="g-suono" aria-pressed="false" aria-label="${t.nav.musica}"><i></i><i></i><i></i><i></i></button><button type="button" id="g-esci">${t.gioco.esci}</button></div>
+    <p class="consiglio" id="g-consiglio">${t.gioco.suggerimento}</p>
+    <div class="esito" id="g-esito" hidden><h3>${t.gioco.fine}</h3><p class="nuovo" id="g-nuovo" hidden>${t.gioco.nuovo}</p>
+      <dl><div><dt>${t.gioco.punti}</dt><dd id="e-punti">0</dd></div><div><dt>${t.gioco.porte}</dt><dd id="e-porte">0</dd></div><div><dt>${t.gioco.record}</dt><dd id="e-record">0</dd></div></dl>
+      <div class="esito-via"><button type="button" class="tasto pieno" id="g-ancora"><b>${t.gioco.ancora}</b></button><button type="button" class="tasto" id="g-torna"><b>${t.gioco.torna}</b></button></div></div>
+  </dialog>
+</section>
+
 <section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">
   <div class="duo"><header><h2 id="t-lim">${tit(t.limiti.titolo)}</h2><p>${t.limiti.intro}</p></header><div class="zona zona-limiti" data-zona="limiti" aria-hidden="true"></div></div>
   <ul>${t.limiti.voci.map(v => `<li><h3>${tit(v.titolo)}</h3><p>${v.testo}</p></li>`).join('')}</ul>

@@ -150,8 +150,8 @@
   </script>
   <script>(function(c){c.add('js');if(!location.hash&&!matchMedia('(prefers-reduced-motion:reduce)').matches){c.add('apertura');setTimeout(function(){c.remove('apertura')},7000)}})(document.documentElement.classList)</script>
   <link rel="preload" href="assets/caratteri/anybody.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="assets/stile-cc82ba56.css">
-  <script type="module" src="assets/app-E2G56OI4.js"></script>
+  <link rel="stylesheet" href="assets/stile-61714b1b.css">
+  <script type="module" src="assets/app-X2UX6UNJ.js"></script>
 </head>
 <body>
   <i id="seme" aria-hidden="true"></i>
@@ -287,6 +287,22 @@
     <p class="stato" id="stato-porta" role="status">Porta UDP 21116 chiusa: da fuori non si entra.</p></div>
     <div class="lab-demo"><div class="porta" id="porta" data-stato="chiusa"><canvas aria-hidden="true"></canvas><span>Internet</span><span>Router<br>UDP 21116</span><span>PC</span></div></div>
   </article>
+</section>
+
+<section id="gioco" class="gioca" data-campo="cobalto" aria-labelledby="t-gio">
+  <div class="duo"><header><h2 id="t-gio"><span class="p"><span>Porta</span></span> <span class="p"><span>aperta</span></span></h2><p>Un minigioco. Sei il cursore: vola nel collegamento, passa dalle porte aperte e raccogli i pixel. Hai tre tentativi.</p><p>Sul telefono trascina il dito. Sul PC usa il mouse o le frecce.</p>
+    <div class="gioca-via"><button class="tasto pieno grande" id="gioca" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1h3v2h3v2h3v2h2v2h-2v2H9v2H6v2H3z"/></svg><b>Gioca</b></button><p class="record">Record <output id="record">0</output></p></div></header>
+    <div class="zona zona-gioco" data-zona="gioco" aria-hidden="true"></div></div>
+  <dialog id="partita" aria-labelledby="t-gio">
+    <div class="arena" tabindex="0" autofocus></div>
+    <div class="quadro"><p class="q-punti"><span class="nascosto">Punti</span><output id="g-punti">0</output><b id="g-combo"></b></p>
+      <p class="q-vite" id="g-vite" role="img" aria-label="Tentativi: 3" data-n="3" data-nome="Tentativi"><i></i><i></i><i></i></p>
+      <button type="button" class="suono" id="g-suono" aria-pressed="false" aria-label="Musica"><i></i><i></i><i></i><i></i></button><button type="button" id="g-esci">Esci</button></div>
+    <p class="consiglio" id="g-consiglio">Muoviti e passa dalle porte lime</p>
+    <div class="esito" id="g-esito" hidden><h3>Porta chiusa</h3><p class="nuovo" id="g-nuovo" hidden>Nuovo record!</p>
+      <dl><div><dt>Punti</dt><dd id="e-punti">0</dd></div><div><dt>Porte</dt><dd id="e-porte">0</dd></div><div><dt>Record</dt><dd id="e-record">0</dd></div></dl>
+      <div class="esito-via"><button type="button" class="tasto pieno" id="g-ancora"><b>Rigioca</b></button><button type="button" class="tasto" id="g-torna"><b>Torna al sito</b></button></div></div>
+  </dialog>
 </section>
 
 <section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">

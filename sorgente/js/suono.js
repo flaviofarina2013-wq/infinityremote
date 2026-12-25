@@ -1,4 +1,5 @@
 // Colonna sonora sintetizzata al momento: accordi, arpeggio e colpi legati a ciò che succede.
+const { min } = Math;
 export function creaSuono() {
   let ac = null, on = false, bus, lp, riv, pad = [], passo = 0, prox = 0, tim = 0, forza = .5, taglio = false, accordo = 0;
   const AC = [[45, 52, 57, 60, 64], [41, 48, 57, 60, 65], [48, 52, 55, 60, 67], [43, 50, 55, 59, 62]], hz = m => 440 * Math.pow(2, (m - 69) / 12);
@@ -19,6 +20,9 @@ export function creaSuono() {
     alterna() { try { if (!ac) prepara(); ac.resume(); } catch { return false; } on = !on; bus.gain.cancelScheduledValues(ac.currentTime); bus.gain.setTargetAtTime(on ? .5 : 0, ac.currentTime, on ? .5 : .12); clearInterval(tim); if (on) { passo = 0; prox = ac.currentTime + .08; tim = setInterval(orologio, 50); } return on; },
     boato() { if (!on) return; const t = ac.currentTime, o = nota(90, t, 1.7, 'sine', .6); o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(28, t + 1.2); soffio(t, 1.3, .2, 300, 5200); },
     taglia(v) { taglio = v; if (!on) return; const t = ac.currentTime; if (v) { const o = nota(420, t, .9, 'sawtooth', .16); o.frequency.exponentialRampToValueAtTime(38, t + .8); lp.frequency.setTargetAtTime(160, t, .08); } else { [57, 64, 69, 76].forEach((m, i) => nota(hz(m), t + i * .07, .7, 'triangle', .12)); lp.frequency.setTargetAtTime(380 + forza * forza * 3600, t, .3); } },
+    preso(n) { if (on) nota(hz(AC[accordo][min(4, n % 5)] + 24 + (n > 4 ? 12 : 0)), ac.currentTime, .22, 'triangle', .09); },
+    porta() { if (!on) return; const t = ac.currentTime; nota(hz(AC[accordo][2] + 12), t, .25, 'square', .05); nota(hz(AC[accordo][4] + 12), t + .06, .35, 'square', .05); },
+    urto() { if (!on) return; const t = ac.currentTime, o = nota(150, t, .7, 'sawtooth', .3); o.frequency.exponentialRampToValueAtTime(30, t + .55); soffio(t, .5, .25, 2400, 200); },
     tocco() { if (on) nota(hz(AC[accordo][(Math.random() * 5) | 0] + 24), ac.currentTime, .3, 'triangle', .07); },
   };
 }

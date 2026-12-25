@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { tela } from './disegni.js';
 const V = c => { const k = new THREE.Color(); k.setStyle(c, THREE.LinearSRGBColorSpace); return new THREE.Vector3(k.r, k.g, k.b); };
-const COMUNE = `uniform float uT,uV,uS,uAria;float h1(vec2 p){return fract(sin(dot(p,vec2(41.31,289.17)))*43758.5453);}
+const COMUNE = `uniform float uT,uV,uS,uAria,uPac;float h1(vec2 p){return fract(sin(dot(p,vec2(41.31,289.17)))*43758.5453);}
 const vec3 LIME=vec3(.784,.969,.318),BLU=vec3(.133,.188,1.),VIOLA=vec3(.541,.169,.878),ROSA=vec3(1.,.353,.478),PESCA=vec3(1.,.69,.54),CREMA=vec3(1.,.965,.9);
 vec3 banda(float t){return t<.17?LIME:t<.4?BLU:t<.63?VIOLA:t<.86?ROSA:PESCA;}
 float curva(float d){return d*d*.0021;}`;
@@ -22,7 +22,7 @@ const VP = `${COMUNE}
 attribute vec3 o,dm,cf,cl;attribute vec4 k;varying vec3 vC;mat2 ro(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
 void main(){vec3 p=position,n=normal;vec3 c=abs(n.z)>.5?cf:cl;float d;vec3 w;
   if(k.x<.5){float L=170.;float z=-mod(o.z-uV*.55,L);d=-z;w=p*dm+vec3(o.x,o.y-curva(d)*.5,z);c=mix(c,PESCA,smoothstep(60.,150.,d)*.6);w.y+=(n.y>.5?0.:0.);}
-  else if(k.x<1.5){float L=120.;float z=-mod(o.z+uT*k.y-uV*(1.-step(0.,-k.y)*0.),L)+6.;d=-z;float f=smoothstep(110.,80.,d)*smoothstep(.5,9.,d);w=p*dm*vec3(1.,1.,1.+uAria*1.6)*f+vec3(o.x+sin(uT*.6+k.z*9.)*.35,o.y-curva(d),z);}
+  else if(k.x<1.5){float L=120.;float z=-mod(o.z+uT*k.y-uV*(1.-step(0.,-k.y)*0.),L)+6.;d=-z;float f=smoothstep(110.,80.,d)*smoothstep(.5,9.,d)*max(uPac,step(6.8,abs(o.x)));w=p*dm*vec3(1.,1.,1.+uAria*1.6)*f+vec3(o.x+sin(uT*.6+k.z*9.)*.35,o.y-curva(d),z);}
   else{d=o.z-uS;float a=smoothstep(15.+k.z*3.,1.5,d),su=smoothstep(60.-k.z*9.,40.-k.z*9.,d);if(d<-3.||d>70.){gl_Position=vec4(2.,2.,2.,1.);return;}
     p.xz=ro(a*(k.z-.5)*5.)*p.xz;p.xy=ro(a*(k.w-.5)*4.)*p.xy;w=p*dm+vec3(o.x*(1.+a*.7)+sign(o.x)*a*(2.+k.w*5.),o.y+(k.z-.35)*a*7.-(1.-su)*(16.+k.w*8.)-curva(d),-d+a*k.w*3.);w.y+=.12*sin(uT*1.7+o.x*.5);c=mix(c,vec3(.54,.17,.88),smoothstep(38.,60.,d)*.45);}
   vC=c*(n.y>.5?1.:abs(n.x)>.5?.86:1.);gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}`;
@@ -33,7 +33,7 @@ varying vec2 vP;void main(){vec2 c=floor(vP/1.7)*1.7;float b=fract(dot(floor(vP/
   col=mix(col,vec3(1.,.93,.82),step(r,24.)*.35);if(r<17.5){float l=mod(c.y-so.y+40.,5.1);bool taglio=c.y<so.y-3.&&l<1.8*(1.+(so.y-c.y)*.05);col=taglio?vec3(1.,.72,.56):vec3(1.,.97,.9);}gl_FragColor=vec4(col,1.);}`;
 
 export function creaMondo({ mobile, parole }) {
-  const s = new THREE.Scene(), U = { uT: { value: 0 }, uV: { value: 0 }, uS: { value: 0 }, uAria: { value: 0 }, uN: { value: new THREE.Vector2() } }, NX = mobile ? 45 : 71, NZ = mobile ? 66 : 84; U.uN.value.set(NX, NZ);
+  const s = new THREE.Scene(), U = { uT: { value: 0 }, uV: { value: 0 }, uS: { value: 0 }, uAria: { value: 0 }, uPac: { value: 1 }, uN: { value: new THREE.Vector2() } }, NX = mobile ? 45 : 71, NZ = mobile ? 66 : 84; U.uN.value.set(NX, NZ);
   /* scatola con le sole facce che si vedono */
   const scatola = (facce, base) => { const g = new THREE.BoxGeometry(1, 1, 1), p = [], n = [], ix = []; if (base) g.translate(0, .5, 0); const P = g.attributes.position, N = g.attributes.normal; for (let i = 0; i < 24; i += 4) { const nx = N.getX(i), ny = N.getY(i), nz = N.getZ(i); if (!facce(nx, ny, nz)) continue; const b = p.length / 3; for (let j = 0; j < 4; j++) { p.push(P.getX(i + j), P.getY(i + j), P.getZ(i + j)); n.push(nx, ny, nz); } ix.push(b, b + 2, b + 1, b + 2, b + 3, b + 1); } const o = new THREE.InstancedBufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); o.setIndex(ix); return o; };
   const gt = scatola((x, y, z) => y > -.5 && z > -.5, true), gg = new Float32Array(NX * NZ * 2); let i = 0; for (let z = 0; z < NZ; z++) for (let x = 0; x < NX; x++) { gg[i++] = x; gg[i++] = z; } gt.setAttribute('g', new THREE.InstancedBufferAttribute(gg, 2)); gt.instanceCount = NX * NZ;
@@ -52,10 +52,10 @@ export function creaMondo({ mobile, parole }) {
   const cam = new THREE.PerspectiveCamera(50, 16 / 9, .1, 420);
   /* q: avanzamento del volo 0..1, S: metri percorsi con lo scroll, t: tempo, mx/my: sguardo */
   function guarda(q, S, t, mx, my, volo) {
-    U.uT.value = t; U.uS.value = S; U.uV.value = S + t * 1.6; U.uAria.value += (volo - U.uAria.value) * .1; const on = Math.sin(S * .045), fin = Math.max(0, q - .86) / .14, su = Math.min(1, q / .06);
+    U.uT.value = t; U.uPac.value = 1; U.uS.value = S; U.uV.value = S + t * 1.6; U.uAria.value += (volo - U.uAria.value) * .1; const on = Math.sin(S * .045), fin = Math.max(0, q - .86) / .14, su = Math.min(1, q / .06);
     cam.position.set(on * 1.5 * su + mx * .9, 3.6 + Math.sin(S * .07) * .7 * su + fin * fin * 7 - my * .4, 0); cam.rotation.set(-.02 + fin * .1 + my * .03, -mx * .05 - Math.cos(S * .045) * .035 * su, -Math.cos(S * .045) * .075 * su, 'YXZ');
   }
-  return { s, cam, guarda, scrivi, sole: new THREE.Vector3(0, 17, -150) };
+  return { s, U, cam, guarda, scrivi, sole: new THREE.Vector3(0, 17, -150) };
 }
 
 /* Ultimo passaggio: mosaico, raggi del sole, aberrazione e vignetta */
