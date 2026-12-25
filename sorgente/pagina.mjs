@@ -1,0 +1,179 @@
+// Contenuto della pagina in una lingua. Lo usa sia build.mjs (HTML italiano già pronto
+// per i motori di ricerca) sia il sito quando si cambia lingua.
+export const REPO = 'https://github.com/flaviofarina2013-wq/infinityremote';
+export const RILASCI = REPO + '/releases';
+const DL = RILASCI + '/download/v1.9.3/';
+export const LINGUE = [['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français']];
+const IMPRONTE = [
+  '3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67',
+  'f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713',
+  '7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173',
+];
+const LOG = [
+  ['21:44:30', 'Controller PC registrato! ID: <b>367 ••• 014</b>'],
+  ['21:44:30', 'Invio ConnectReq verso <b>847 ••• 722</b>...'],
+  ['21:44:30', 'PunchInit ricevuto da <b>847 ••• 722</b> (SessionId=6)'],
+  ['21:44:30', '<em>Tunnel KCP P2P diretto (LAN)</em> con 192.168.1.60:61828'],
+  ['21:44:30', 'Sessione stabilita: codec H.264 richiesto, video in arrivo'],
+  ['21:44:30', 'Finestra video avviata. Premi Ctrl+Alt+Q per chiudere la sessione.'],
+  ['21:45:04', 'Ctrl+Alt+Q: chiusura sessione richiesta.'],
+  ['21:45:04', 'Sessione terminata.'],
+];
+const cod = s => s.replace(/\[\[(.+?)\]\]/g, '<code>$1</code>');
+const tit = s => s.split(' ').map(p => `<span class="p"><span>${p}</span></span>`).join(' ');
+const giu = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg>';
+
+export function testata(t, lingua) {
+  const voci = [['come-funziona', t.nav.comeFunziona], ['funzioni', t.nav.funzioni], ['limiti', t.nav.limiti], ['download', t.nav.download], ['domande', t.nav.domande]];
+  return `
+<a class="salta" href="#contenuto">${t.nav.salta}</a>
+<header class="testata">
+  <a class="marchio" href="#inizio" aria-label="${t.nav.marchioAria}">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="var(--lime)" d="M0 4h4V0h24v4h4v24h-4v4H4v-4H0z"/><path fill="var(--inchiostro)" d="M11 6v19l4.2-3.8 3 6.4 2.6-1.3-3-6.3h5.7z"/></svg>
+    <span>InfinityRemote</span>
+  </a>
+  <nav id="menu" aria-label="${t.nav.principale}">
+    ${voci.map(([id, n]) => `<a href="#${id}">${n}</a>`).join('')}
+    <a href="${REPO}">${t.nav.github}</a>
+    <label class="lingua"><span class="nascosto">${t.nav.lingua}</span>
+      <select id="lingua">${LINGUE.map(([id, n]) => `<option value="${id}"${id === lingua ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+  </nav>
+  <button class="apri-menu" type="button" aria-expanded="false" aria-controls="menu" data-apri="${t.nav.apri}" data-chiudi="${t.nav.chiudi}">${t.nav.apri}</button>
+</header>`;
+}
+
+export function contenuto(t) {
+  const f = t.funzioni.voci, l = t.lab, m = l.mouse;
+  const lab = (n, corpo, demo, cl = '') => `
+  <article class="lab ${cl}">
+    <div class="lab-testo"><h3>${tit(f[n].dt)}</h3><p>${cod(f[n].dd)}</p>${corpo}</div>
+    <div class="lab-demo">${demo}</div>
+  </article>`;
+  return `
+<section id="inizio" class="eroe" data-campo="cobalto">
+  <div class="zona zona-eroe" data-zona="eroe" aria-hidden="true"></div>
+  <div class="eroe-testo">
+    <div>
+      <h1>${t.hero.titolo}</h1>
+      <p class="guida">${t.hero.lead}</p>
+    </div>
+    <div class="eroe-azioni">
+      <a class="tasto pieno" href="${DL}InfinityRemote-PC-Setup-1.9.3.exe">${giu}<span><b>${t.hero.btnWin}</b><small>${t.hero.btnWinSub}</small></span></a>
+      <a class="tasto" href="${DL}InfinityRemote-Telefono-1.9.3.apk">${giu}<span><b>${t.hero.btnAnd}</b><small>${t.hero.btnAndSub}</small></span></a>
+      <p class="nota">${t.hero.nota}</p>
+    </div>
+  </div>
+  <p class="invito">${t.hero.invito}</p>
+</section>
+
+<section id="come-funziona" class="palco" data-campo="cobalto" aria-labelledby="t-come">
+  <div class="fermo">
+    <div class="zona zona-passi" data-zona="passi" aria-hidden="true"></div>
+    <div class="passi">
+      <div class="passo attivo" data-passo="0"><h2 id="t-come">${tit(t.come.titolo)}</h2><p>${t.come.intro}</p></div>
+      <ol>
+        ${t.come.passi.map((p, i) => `<li class="passo" data-passo="${i + 1}"><b class="numero" aria-hidden="true">${i + 1}</b><h3>${p.titolo}</h3><p>${p.testo}</p><p class="dove">${p.dove}</p></li>`).join('')}
+      </ol>
+      <div class="tacche" aria-hidden="true"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+</section>
+
+<section id="rete" class="rete" data-campo="cobalto" aria-labelledby="t-rete">
+  <div class="rete-in">
+    <div class="rete-testo">
+      <h2 id="t-rete">${tit(t.rete.titolo)}</h2>
+      <p>${t.come.dopo}</p>
+      <fieldset class="scelta" id="modi"><legend>${t.rete.modi}</legend>
+        ${t.rete.m.map((n, i) => `<label><input type="radio" name="modo" value="${i}"${i ? '' : ' checked'}><span>${n}${i ? ` <small>${t.rete.beta}</small>` : ''}</span></label>`).join('')}
+      </fieldset>
+      <button class="tasto pieno" id="taglia" type="button" data-taglia="${t.rete.taglia}" data-ripristina="${t.rete.ripristina}">${t.rete.taglia}</button>
+      <p class="stato" id="stato-rete" role="status">${t.rete.diretto}</p>
+    </div>
+    <div class="zona zona-rete" data-zona="rete" aria-hidden="true"></div>
+  </div>
+  <figure class="log">
+    <figcaption><h3>${t.rete.log}</h3><p>${t.hero.logCaption}</p></figcaption>
+    <pre tabindex="0" aria-label="${t.hero.logFile}"><code>${LOG.map(([o, r]) => `<span class="riga"><i>${o}</i> ${r}</span>`).join('\n')}</code></pre>
+  </figure>
+</section>
+
+<section id="funzioni" class="funzioni" data-campo="notte" aria-labelledby="t-fun">
+  <header class="capo"><h2 id="t-fun">${tit(t.funzioni.titolo)}</h2><p>${t.funzioni.intro}</p></header>
+  ${lab(2, '', `
+    <div class="remoto">
+      <div class="schermo" id="schermo-pc"><div class="mondo">
+        <canvas width="960" height="540" aria-hidden="true"></canvas>
+        <div class="appunti"><b>${m.appunti}</b><p id="eco">${m.testo}</p></div>
+        <ul class="menu-destro" hidden>${m.menu.map(x => `<li>${x}</li>`).join('')}</ul>
+        <i class="cursore" data-forma="0"></i></div></div>
+      <div class="telecomando">
+        <div class="pad" id="pad" tabindex="0" role="application" aria-label="${m.pad}"><span>${m.pad}</span></div>
+        <div class="tastini"><button type="button" id="clic">${m.clic}</button><button type="button" id="destro">${m.destro}</button></div>
+        <label class="campo"><span>${m.scrivi}</span><input id="scrivi" type="text" maxlength="60" autocomplete="off" value="${m.testo}"></label>
+      </div>
+    </div>
+    <div class="comandi">
+      <label class="corsa"><span>${m.zoom} <output id="zoom-v">1×</output></span><input id="zoom" type="range" min="1" max="4" step="0.1" value="1"></label>
+      <label class="corsa"><span>${m.misura}</span><input id="misura" type="range" min="0.7" max="2.4" step="0.1" value="1.2"></label>
+      <fieldset class="scelta"><legend>${m.forma}</legend>${m.forme.map((n, i) => `<label><input type="radio" name="forma" value="${i}"${i ? '' : ' checked'}><span>${n}</span></label>`).join('')}</fieldset>
+      <fieldset class="scelta tinte"><legend>${m.colore}</legend>${m.colori.map((n, i) => `<label><input type="radio" name="tinta" value="${i}"${i ? '' : ' checked'}><span><i></i><span class="nascosto">${n}</span></span></label>`).join('')}</fieldset>
+    </div>`, 'largo')}
+  ${lab(0, `
+    <fieldset class="scelta" id="codec"><legend>${l.video.codec}</legend>${['H.264', 'H.265', 'VP9', 'AV1'].map((n, i) => `<label><input type="radio" name="codec" value="${i}"${i ? '' : ' checked'}><span>${n}</span></label>`).join('')}</fieldset>
+    <dl class="cifre"><div><dt>${l.video.max}</dt><dd id="blocco-max">16 × 16 px</dd></div><div><dt>${l.video.conta}</dt><dd id="blocco-n">–</dd></div></dl>
+    <p class="nota">${l.video.nota}</p>`, `<canvas id="blocchi" width="960" height="540" aria-hidden="true"></canvas>`)}
+  ${lab(1, `<button class="tasto" id="ascolta" type="button">${l.audio.ascolta}</button><p class="nota">${l.audio.nota}</p>`,
+    `<div class="onde"><span>${l.audio.pc}</span><canvas id="onde" aria-hidden="true"></canvas><span>${l.audio.tel}</span></div>`, 'giro')}
+  ${lab(5, `<label class="campo"><span>${l.accesso.campo}</span><input id="parola" type="text" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" value="${l.accesso.valore}"></label><p class="nota">${l.accesso.nota}</p>`,
+    `<div class="impronta"><p>${l.accesso.viaggia}</p><div id="griglia" aria-hidden="true">${'<i></i>'.repeat(64)}</div><output id="sha" for="parola"></output></div>`)}
+  ${lab(6, `<div class="leve"><label><input type="checkbox" id="upnp"><span></span>${l.fuori.upnp}</label><label><input type="checkbox" id="cgnat"><span></span>${l.fuori.cgnat}</label></div>
+    <p class="stato" id="stato-porta" role="status">${l.fuori.chiusa}</p>`,
+    `<div class="porta" id="porta" data-stato="chiusa"><canvas aria-hidden="true"></canvas><span>${l.fuori.internet}</span><span>${l.fuori.router}<br>UDP 21116</span><span>${l.fuori.pc}</span></div>`, 'giro')}
+</section>
+
+<section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">
+  <header class="capo"><h2 id="t-lim">${tit(t.limiti.titolo)}</h2><p>${t.limiti.intro}</p></header>
+  <ul>${t.limiti.voci.map(v => `<li><h3>${v.titolo}</h3><p>${v.testo}</p></li>`).join('')}</ul>
+</section>
+
+<section id="download" class="scarica" data-campo="cobalto" aria-labelledby="t-dl">
+  <header class="capo"><h2 id="t-dl">${tit(t.download.titolo)}</h2><p>${t.download.intro}</p></header>
+  <ul class="file">${t.download.righe.map((r, i) => `<li>
+    <a href="${DL}${r.nome}"><strong>${['Windows', 'Windows portable', 'Android'][i]}</strong><span class="nome">${r.nome}</span><span class="desc">${r.desc}</span><span class="dim">${r.dim}</span>${giu}</a></li>`).join('')}</ul>
+  <div class="dopo"><p>${t.download.dopo}</p>
+  <details><summary>${t.download.impronteSummary}</summary>
+    <dl class="impronte">${t.download.righe.map((r, i) => `<div><dt>${r.nome}</dt><dd>${IMPRONTE[i]}</dd><button type="button" class="copia" data-copia="${IMPRONTE[i]}" data-fatto="${t.download.copiata}">${t.download.copia}</button></div>`).join('')}</dl>
+    <p>${t.download.impronteCome} <code>Get-FileHash .\\InfinityRemote-PC-Setup-1.9.3.exe -Algorithm SHA256</code></p>
+  </details>
+  <p><a href="${RILASCI}">${t.hero.linkVersioni}</a></p></div>
+</section>
+
+<section id="modelli" class="modelli" data-campo="notte" aria-labelledby="t-mod">
+  <div class="modelli-in">
+    <div class="zona zona-modelli" data-zona="modelli" id="gira"><p class="invito">${t.download.trascina}</p></div>
+    <div class="modelli-testo">
+      <h2 id="t-mod">${tit(t.download.modelliTitolo)}</h2>
+      <p>${t.download.modelliIntro}</p>
+      <fieldset class="scelta" id="scegli-modello"><legend class="nascosto">${t.download.modelliTitolo}</legend>${t.download.nomi.map((n, i) => `<label><input type="radio" name="modello" value="${i}"${i ? '' : ' checked'}><span>${n}</span></label>`).join('')}</fieldset>
+      <ul class="elenco">${t.download.modelli.map(r => `<li><a href="modelli/${r.nome}" download>${r.nome}</a><span>${r.desc}</span><span class="dim">${r.dim}</span></li>`).join('')}</ul>
+    </div>
+  </div>
+</section>
+
+<section id="domande" class="domande" data-campo="notte" aria-labelledby="t-dom">
+  <h2 id="t-dom">${tit(t.domande.titolo)}</h2>
+  <div>${t.domande.voci.map(v => `<details name="domande"><summary>${v.q}</summary><p>${cod(v.a)}</p></details>`).join('')}</div>
+</section>`;
+}
+
+export function piede(t) {
+  return `
+<footer class="piede" data-campo="cobalto">
+  <div class="zona zona-piede" data-zona="piede" aria-hidden="true"></div>
+  <div class="piede-in">
+    <p>${t.pie.testo.replace('{autore}', '<a href="https://github.com/flaviofarina2013-wq">flaviofarina2013-wq</a>')}<br>${t.pie.aggiornato}</p>
+    <p class="link"><a href="${REPO}">${t.pie.repository}</a><a href="${RILASCI}">${t.pie.release}</a><a href="${REPO}#readme">${t.pie.readme}</a><a href="${REPO}/issues">${t.pie.problema}</a><a href="#inizio">${t.nav.su}</a></p>
+  </div>
+</footer>`;
+}
