@@ -1,54 +1,115 @@
-# InfinityRemote (Controllo Remoto) - testo completo
+# InfinityRemote (Controllo Remoto): testo completo del sito
 
-Fonte: https://flaviofarina2013-wq.github.io/infinityremote/
-Repository: https://github.com/flaviofarina2013-wq/infinityremote
-Release: https://github.com/flaviofarina2013-wq/infinityremote/releases
+> Controlla un PC Windows dal telefono o da un altro PC. InfinityRemote porta lo schermo del PC sul telefono, con audio, mouse e tastiera. Il server che mette in contatto i due dispositivi lo avvii tu, sul tuo PC: il video viaggia sulla tua rete. Non serve un account.
 
-## In breve
-InfinityRemote porta lo schermo di un PC Windows sul telefono Android o su un altro PC, con audio, mouse e tastiera. Il server che mette in contatto i due dispositivi gira su un PC dell'utente. Non serve un account. Versione attuale: 1.9.3 (beta).
+- Sito: https://flaviofarina2013-wq.github.io/infinityremote/
+- Codice: https://github.com/flaviofarina2013-wq/infinityremote
+- Versioni: https://github.com/flaviofarina2013-wq/infinityremote/releases
+- Sito aggiornato il 25 dicembre 2026.
+- Altre lingue: [English](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.en.txt), [Español](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.es.txt), [Français](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.fr.txt)
+
+Versione beta. L'APK è firmato con la chiave di debug: va bene per provarlo, non per distribuirlo.
 
 ## Come funziona
-Il PC da controllare è un PC Windows. Il telefono e il PC devono essere sulla stessa rete Wi-Fi o cablata.
 
-1. Avvia il server: dal menu Start apri Server Rendez-vous (rendezvous_server.exe, UDP 21116). È il programma che tiene l'elenco dei PC collegati e li mette in contatto.
-2. Apri l'app sul PC: InfinityRemote PC (Host). Il PC si registra e mostra un ID di 9 cifre. Se vuoi, imposta una password.
-3. Inserisci l'ID sul telefono: installa l'app Telefono (Android 7.0 o successivo), scrivi l'ID del PC e premi CONNETTI AL PC.
+Tre passaggi, sulla tua rete. Il PC da controllare è un PC Windows. Il telefono e il PC devono essere sulla stessa rete Wi-Fi o cablata.
+
+1. Avvia il server: Dal menu Start apri Server Rendez-vous. È il programma che tiene l'elenco dei PC collegati e li mette in contatto. (rendezvous_server.exe)
+2. Apri l'app sul PC: Apri InfinityRemote PC (Host). Il PC si registra e mostra un ID di 9 cifre. Se vuoi, imposta una password. (ID a 9 cifre)
+3. Inserisci l'ID sul telefono: Installa l'app Telefono, scrivi l'ID del PC e premi CONNETTI AL PC. Sullo schermo compare il desktop del PC. (Android 7.0 o successivo)
 
 Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 2,5 secondi, il server fa da tramite.
 
-## Funzioni (versione 1.9.3)
-- Video: 1920x1080 con H.264, H.265, VP9 e AV1. La codifica usa la scheda video (AMD, NVIDIA, Intel) e passa al software se non è disponibile.
-- Audio: l'audio di sistema del PC arriva sul telefono in AAC, con circa 21 ms di latenza.
-- Mouse e tastiera: touch oppure trackpad, clic destro, scorrimento e tastiera. Zoom con due dita fino a 4x. Il puntatore si regola per forma, misura e colore.
-- Rete: collegamento diretto tra i due dispositivi, su UDP. Se non riesce, il traffico passa dal server (relay KCP).
-- Tre collegamenti: telefono -> PC, PC -> PC e PC -> telefono. Gli ultimi due sono in beta.
-- Accesso: ogni PC ha un ID di 9 cifre e può avere una password. Il controller invia solo l'impronta SHA-256 della password, non la password.
-- Fuori casa: con l'opzione --upnp il server apre la porta UDP 21116 sul router (UPnP o NAT-PMP) e controlla di essere raggiungibile da Internet.
+## Che cosa fa
 
-## Limiti
-- È una beta: le versioni pubblicate sono pre-release. Il collegamento telefono -> PC è il più provato. PC -> PC e PC -> telefono sono ancora in prova.
-- L'APK è firmato con la chiave di debug: va bene per le prove. Un APK con una chiave diversa non aggiorna quello già installato.
-- Il traffico non è cifrato: video, audio e comandi viaggiano in chiaro. Usalo su reti di cui ti fidi.
-- Solo Windows e Android: non ci sono versioni per macOS, iOS o Linux.
-- Fuori casa non sempre funziona: se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.
+Queste sono le funzioni della versione 1.9.3.
 
-## Download
-Versione 1.9.3 (beta), pubblicata il 17 dicembre 2026.
-- InfinityRemote-PC-Setup-1.9.3.exe (38,1 MB): Windows 64 bit, installer con l'app PC Host e il server.
-- InfinityRemote-PC-Portable-1.9.3.zip (50,0 MB): Windows 64 bit, versione portatile, senza installazione e senza server.
-- InfinityRemote-Telefono-1.9.3.apk (150,5 MB): Android 7.0 o successivo, firmato con la chiave di debug.
+- Video: 1920×1080 con H.264, H.265, VP9 e AV1. La codifica usa la scheda video (AMD, NVIDIA, Intel) e passa al software se non è disponibile.
+- Audio: L'audio di sistema del PC arriva sul telefono in AAC, con circa 21 ms di latenza.
+- Mouse e tastiera: Touch oppure trackpad, clic destro, scorrimento e tastiera. Zoom con due dita fino a 4×. Il puntatore si regola per forma, misura e colore.
+- Rete: Collegamento diretto tra i due dispositivi, su UDP. Se non riesce, il traffico passa dal server (relay KCP).
+- Tre collegamenti: Telefono → PC, PC → PC e PC → telefono. Gli ultimi due sono in beta.
+- Accesso: Ogni PC ha un ID di 9 cifre e può avere una password. Il controller invia solo l'impronta SHA-256 della password, non la password.
+- Fuori casa: Con l'opzione `--upnp` il server apre la porta UDP 21116 sul router (UPnP o NAT-PMP) e controlla di essere raggiungibile da Internet.
+
+## Che cosa non fa
+
+Rispetto a TeamViewer, AnyDesk e RustDesk ha meno funzioni e nessun servizio gestito: il server lo avvii tu. Ecco il resto.
+
+- È una beta: Le versioni pubblicate sono pre-release. Il collegamento telefono → PC è il più provato. PC → PC e PC → telefono sono ancora in prova.
+- L'APK è firmato con la chiave di debug: Va bene per le prove. Un APK con una chiave diversa non aggiorna quello già installato: Android chiede di disinstallare la versione precedente, che perde i dati.
+- Il traffico non è cifrato: Video, audio e comandi viaggiano in chiaro. Usalo su reti di cui ti fidi. Per collegarti da fuori casa passa da una VPN.
+- Solo Windows e Android: Il PC da controllare è Windows. Il controller è Android o un altro PC Windows. Non ci sono versioni per macOS, iOS o Linux.
+- Fuori casa non sempre funziona: Se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.
+
+## Scarica la 1.9.3
+
+Beta pubblicata il 17 dicembre 2026. I file sono su GitHub Releases.
+
+- [InfinityRemote-PC-Setup-1.9.3.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe) (38,1 MB): Windows 64 bit. Installer con l'app PC Host e il server. SHA-256: `3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67`
+- [InfinityRemote-PC-Portable-1.9.3.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip) (50,0 MB): Windows 64 bit. Versione portatile, senza installazione e senza server. SHA-256: `f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713`
+- [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk) (150,5 MB): Android 7.0 o successivo. Firmato con la chiave di debug. SHA-256: `7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173`
 
 Dopo il setup, avvia prima Server Rendez-vous e poi InfinityRemote PC (Host) dal menu Start. Windows chiede il permesso per il firewall: bastano le connessioni UDP in ingresso sulla rete privata.
 
 ## Domande frequenti
+
 ### InfinityRemote è gratuito?
+
 Sì. Non ci sono account, abbonamenti o acquisti. Le versioni per Windows e Android si scaricano da GitHub Releases.
 
 ### Serve un account?
+
 No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli.
 
 ### Si può usare da fuori casa?
-Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione --upnp il server la apre sul router. Se il provider usa CGNAT non funziona.
+
+Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione `--upnp` il server la apre sul router. Se il provider usa CGNAT non funziona.
 
 ### Come aiuto un'altra persona?
+
 Sul suo PC installi il setup, avvii il server e l'app Host e leggi l'ID di 9 cifre. Sull'altro dispositivo inserisci quell'ID e ti colleghi.
+
+## Componenti
+- Server Rendez-vous (`rendezvous_server`, Rust): segnalazione UDP sulla porta 21116, hole punching, relay KCP.
+- App PC Host (`pc_host_app`, Flutter per Windows): cattura schermo, codifica video, cattura audio di sistema, comandi di mouse e tastiera. Può anche controllare altri dispositivi.
+- App Telefono (`mobile_controller_app`, Flutter per Android): decodifica video e audio, invio dei comandi. In modalità "Telefono host" si fa controllare.
+- Protocollo binario: descritto in https://github.com/flaviofarina2013-wq/infinityremote/blob/main/PROTOCOL.md
+
+## Se qualcosa non funziona
+- "Server Rendez-Vous non raggiungibile": il server è spento, il firewall blocca UDP 21116 oppure il telefono è su un'altra rete. Avvia `rendezvous_server.exe`, consenti UDP 21116 e inserisci a mano l'IP LAN del PC.
+- "Il PC Host risulta offline": l'app sul PC è chiusa o l'ID è sbagliato. Controlla l'ID di 9 cifre.
+- "Password errata": usa la password impostata sul PC.
+- Connesso ma video nero: premi l'icona keyframe nella schermata di sessione.
+- L'APK non si installa (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`): è firmato con una chiave diversa da quello già installato. Disinstallare la vecchia app cancella i suoi dati locali.
+
+## Opzioni del server
+- Senza opzioni: solo rete locale, non contatta il router.
+- `--upnp`: apre la porta sul router (UPnP-IGD, poi NAT-PMP/PCP) e verifica con STUN se il PC è raggiungibile da Internet.
+- `--no-upnp`: non apre la porta.
+- `--external-port <P>`: porta pubblica diversa da quella di ascolto.
+- `--upnp-lease <SEC>`: durata dell'apertura, predefinita 3600 secondi, minima 60.
+- `--gateway <IP>`: gateway esplicito per NAT-PMP.
+
+## Come leggere il sito
+
+Il sito è una pagina sola, pubblica, senza accesso, senza captcha e senza cookie banner. Il testo italiano è già nell’HTML e si legge anche senza JavaScript. La scena 3D, le animazioni, la musica e il minigioco sono decorativi: tutte le informazioni sono anche in questo file.
+
+## Prove interattive nella pagina
+
+- Prova a tagliare il collegamento: Telefono → PC; PC → PC; PC → telefono. Collegamento diretto, su UDP / Il traffico passa dal server (relay KCP).
+- Video: Ogni codec divide l’immagine in blocchi: piccoli dove c’è dettaglio, grandi dove è uniforme. Qui il calcolo è semplificato.
+- Audio: Due colpi: a sinistra il PC, a destra il telefono 21 millisecondi dopo. Si sente meglio con le cuffie.
+- SHA-256: Sulla rete viaggia solo questa impronta. La calcola adesso il tuo browser e non esce da questa pagina. Non usare una password vera.
+- Dentro il collegamento: Un fotogramma parte dal PC e attraversa la tua rete. Seguilo.
+- Porta aperta: Un minigioco. Sei il cursore: vola nel collegamento, passa dalle porte aperte e raccogli i pixel. Hai tre tentativi. Sul telefono trascina il dito. Sul PC usa il mouse o le frecce.
+
+## Modelli 3D in Blender
+
+I modelli della scena sono costruiti in Blender ed esportati in GLB, il formato che carica il sito. Puoi scaricarli e aprirli in Blender: il progetto contiene i quattro modelli, i materiali e le parti con un nome.
+
+- [host.glb](https://flaviofarina2013-wq.github.io/infinityremote/modelli/host.glb) (134 KB): PC Host: monitor, tastiera e mouse.
+- [controller-pc.glb](https://flaviofarina2013-wq.github.io/infinityremote/modelli/controller-pc.glb) (86 KB): PC controller: portatile con coperchio a cerniera.
+- [telefono.glb](https://flaviofarina2013-wq.github.io/infinityremote/modelli/telefono.glb) (89 KB): Telefono controller con supporto e base.
+- [prisma.glb](https://flaviofarina2013-wq.github.io/infinityremote/modelli/prisma.glb) (165 KB): Server rendez-vous: prisma di vetro con bordi luminosi.
+- [infinityremote-modelli.blend](https://flaviofarina2013-wq.github.io/infinityremote/modelli/infinityremote-modelli.blend) (287 KB): Progetto Blender con i quattro modelli e i materiali.

@@ -4,7 +4,7 @@ export const REPO = 'https://github.com/flaviofarina2013-wq/infinityremote';
 export const RILASCI = REPO + '/releases';
 const DL = RILASCI + '/download/v1.9.3/';
 export const LINGUE = [['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français']];
-const IMPRONTE = [
+export const IMPRONTE = [
   '3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67',
   'f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713',
   '7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173',

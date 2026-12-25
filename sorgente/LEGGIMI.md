@@ -6,7 +6,9 @@
 - `modello.html`: l'intestazione con i dati per i motori di ricerca.
 - `js/scena.js`: la scena 3D. `js/mondo.js`: il paesaggio di cubetti dentro lo schermo. `js/suono.js`: la colonna sonora. `js/gioco.js`: il minigioco. `js/campo.js`: lo sfondo a pixel. `js/nome.js`: il nome gigante. `js/laboratori.js`: le prove interattive. `js/disegni.js`: le schermate disegnate.
 
-Per ricostruire `index.html` e `assets/` dopo una modifica:
+- `llm.mjs`: genera `llms.txt` e i `llms-full` di solo testo per gli LLM.
+
+Per ricostruire `index.html`, `assets/` e i file per gli LLM dopo una modifica:
 
 ```
 cd sorgente
