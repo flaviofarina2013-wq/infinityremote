@@ -58,7 +58,7 @@ export function creaGioco({ mondo, calmo }) {
   }
   function inquadra(asp) {
     fx = asp < .8 ? 2.9 : asp < 1.2 ? 4 : 5.2; cam.aspect = asp; cam.fov = asp < .8 ? 66 : 54; const j = s.scossa, r = () => (random() - .5) * j; cam.position.set(s.x * .55 + r() * .9, 3.3 + (s.y - 3.3) * .42 + r() * .9, 0); cam.rotation.set(-.03 + (s.y - 3.3) * .012, -s.x * .012, lim(-s.vx * .006, -.09, .09) + r() * .06, 'YXZ'); cam.updateProjectionMatrix(); cam.updateMatrixWorld();
-    const U2 = mondo.U; U2.uT.value = s.t; U2.uV.value = s.dist; U2.uS.value = -1000; U2.uPac.value = 0; U2.uAria.value = .4;
+    const U2 = mondo.U; U2.uT.value = s.t; U2.uV.value = s.dist; U2.uS.value = -1000; U2.uPac.value = 0; U2.uAria.value = .4; U2.uEq.value = 0; mondo.extra.visible = false; const g = max(0, s.dist - 260) / 900; mondo.ora(s.demo ? 0 : .5 - .5 * cos(min(g, 8) * PI * 2), 0);
   }
   const pulisci = () => { pool.forEach(m => { m.visible = false; }); };
   return {

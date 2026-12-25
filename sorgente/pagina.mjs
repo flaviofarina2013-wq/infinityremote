@@ -35,9 +35,11 @@ export function testata(t, lingua) {
   <nav id="menu" aria-label="${t.nav.principale}">
     ${voci.map(([id, n]) => `<a href="#${id}">${n}</a>`).join('')}
     <a href="${REPO}">${t.nav.github}</a>
-    <label class="lingua"><span class="nascosto">${t.nav.lingua}</span>
-      <select id="lingua">${LINGUE.map(([id, n]) => `<option value="${id}"${id === lingua ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
   </nav>
+  <div class="lingue" id="lingue">
+    <button type="button" id="lingua" aria-expanded="false" aria-controls="elenco-lingue" aria-label="${t.nav.lingua}: ${LINGUE.find(([i]) => i === lingua)[1]}"><b>${lingua.toUpperCase()}</b><svg viewBox="0 0 12 8" aria-hidden="true"><path d="M0 0h3v2h2v2h2V2h2V0h3v2h-2v2H8v2H7v2H5V6H4V4H2V2H0z"/></svg></button>
+    <ul id="elenco-lingue">${LINGUE.map(([id, n]) => `<li><button type="button" lang="${id}" data-lingua="${id}"${id === lingua ? ' aria-current="true"' : ''}>${n}</button></li>`).join('')}</ul>
+  </div>
   <button class="suono" id="suono" type="button" aria-pressed="false" aria-label="${t.nav.musica}" title="${t.nav.musica}"><i></i><i></i><i></i><i></i></button>
   <button class="apri-menu" type="button" aria-expanded="false" aria-controls="menu" data-apri="${t.nav.apri}" data-chiudi="${t.nav.chiudi}">${t.nav.apri}</button>
 </header>`;

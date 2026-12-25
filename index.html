@@ -151,8 +151,8 @@
   </script>
   <script>(function(c){c.add('js');if(!location.hash&&!matchMedia('(prefers-reduced-motion:reduce)').matches){c.add('apertura');setTimeout(function(){c.remove('apertura')},7000)}})(document.documentElement.classList)</script>
   <link rel="preload" href="assets/caratteri/anybody.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="assets/stile-61714b1b.css">
-  <script type="module" src="assets/app-X2UX6UNJ.js"></script>
+  <link rel="stylesheet" href="assets/stile-6545cb69.css">
+  <script type="module" src="assets/app-PXXBRJW5.js"></script>
 </head>
 <body>
   <i id="seme" aria-hidden="true"></i>
@@ -166,9 +166,11 @@
   <nav id="menu" aria-label="Principale">
     <a href="#come-funziona">Come funziona</a><a href="#funzioni">Funzioni</a><a href="#limiti">Limiti</a><a href="#download">Download</a><a href="#domande">Domande</a>
     <a href="https://github.com/flaviofarina2013-wq/infinityremote">GitHub</a>
-    <label class="lingua"><span class="nascosto">Lingua</span>
-      <select id="lingua"><option value="it" selected>Italiano</option><option value="en">English</option><option value="es">Español</option><option value="fr">Français</option></select></label>
   </nav>
+  <div class="lingue" id="lingue">
+    <button type="button" id="lingua" aria-expanded="false" aria-controls="elenco-lingue" aria-label="Lingua: Italiano"><b>IT</b><svg viewBox="0 0 12 8" aria-hidden="true"><path d="M0 0h3v2h2v2h2V2h2V0h3v2h-2v2H8v2H7v2H5V6H4V4H2V2H0z"/></svg></button>
+    <ul id="elenco-lingue"><li><button type="button" lang="it" data-lingua="it" aria-current="true">Italiano</button></li><li><button type="button" lang="en" data-lingua="en">English</button></li><li><button type="button" lang="es" data-lingua="es">Español</button></li><li><button type="button" lang="fr" data-lingua="fr">Français</button></li></ul>
+  </div>
   <button class="suono" id="suono" type="button" aria-pressed="false" aria-label="Musica" title="Musica"><i></i><i></i><i></i><i></i></button>
   <button class="apri-menu" type="button" aria-expanded="false" aria-controls="menu" data-apri="Menu" data-chiudi="Chiudi">Menu</button>
 </header></div>

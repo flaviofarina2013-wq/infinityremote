@@ -1,10 +1,10 @@
 // Colonna sonora sintetizzata al momento: accordi, arpeggio e colpi legati a ciò che succede.
 const { min } = Math;
 export function creaSuono() {
-  let ac = null, on = false, bus, lp, riv, pad = [], passo = 0, prox = 0, tim = 0, forza = .5, taglio = false, accordo = 0;
+  const alto = new Float32Array(8), basso = new Float32Array(8).fill(1); let ac = null, on = false, an = null, dati = null, bus, lp, riv, pad = [], passo = 0, prox = 0, tim = 0, forza = .5, taglio = false, accordo = 0;
   const AC = [[45, 52, 57, 60, 64], [41, 48, 57, 60, 65], [48, 52, 55, 60, 67], [43, 50, 55, 59, 62]], hz = m => 440 * Math.pow(2, (m - 69) / 12);
   function prepara() {
-    ac = new (window.AudioContext || window.webkitAudioContext)(); bus = ac.createGain(); bus.gain.value = 0; const cp = ac.createDynamicsCompressor(); bus.connect(cp).connect(ac.destination); lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700; lp.Q.value = .8; lp.connect(bus);
+    ac = new (window.AudioContext || window.webkitAudioContext)(); bus = ac.createGain(); bus.gain.value = 0; const cp = ac.createDynamicsCompressor(); an = ac.createAnalyser(); an.fftSize = 256; an.smoothingTimeConstant = .72; dati = new Uint8Array(an.frequencyBinCount); bus.connect(cp).connect(an).connect(ac.destination); lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700; lp.Q.value = .8; lp.connect(bus);
     const n = ac.sampleRate * 2.6 | 0, ir = ac.createBuffer(2, n, ac.sampleRate); for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2.8); } riv = ac.createConvolver(); riv.buffer = ir; const g = ac.createGain(); g.gain.value = .42; riv.connect(g).connect(bus);
     for (let i = 0; i < 5; i++) { const o = ac.createOscillator(), o2 = ac.createOscillator(), v = ac.createGain(); o.type = o2.type = 'sawtooth'; o2.detune.value = 9; o.detune.value = -7; v.gain.value = i ? .032 : .07; o.connect(v); o2.connect(v); v.connect(lp); v.connect(riv); o.start(); o2.start(); pad.push([o, o2]); }
   }
@@ -17,6 +17,8 @@ export function creaSuono() {
   document.addEventListener('visibilitychange', () => { if (ac && on) document.hidden ? ac.suspend() : ac.resume(); });
   return {
     get acceso() { return on; }, ambiente,
+    /* otto bande da 0 a 1, per far ballare il paesaggio */
+    bande(out) { if (!on || !an) return null; an.getByteFrequencyData(dati); const L = [1, 2, 3, 5, 8, 13, 21, 34, 56]; for (let i = 0; i < 8; i++) { let s = 0; for (let k = L[i]; k < L[i + 1]; k++) s += dati[k]; const v = s / (L[i + 1] - L[i]) / 255; alto[i] = Math.max(v, alto[i] - .006, .1); basso[i] = Math.min(v, basso[i] + .009); out[i] = Math.min(1, Math.max(0, (v - basso[i]) / Math.max(.07, alto[i] - basso[i]))); } return out; },
     alterna() { try { if (!ac) prepara(); ac.resume(); } catch { return false; } on = !on; bus.gain.cancelScheduledValues(ac.currentTime); bus.gain.setTargetAtTime(on ? .5 : 0, ac.currentTime, on ? .5 : .12); clearInterval(tim); if (on) { passo = 0; prox = ac.currentTime + .08; tim = setInterval(orologio, 50); } return on; },
     boato() { if (!on) return; const t = ac.currentTime, o = nota(90, t, 1.7, 'sine', .6); o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(28, t + 1.2); soffio(t, 1.3, .2, 300, 5200); },
     taglia(v) { taglio = v; if (!on) return; const t = ac.currentTime; if (v) { const o = nota(420, t, .9, 'sawtooth', .16); o.frequency.exponentialRampToValueAtTime(38, t + .8); lp.frequency.setTargetAtTime(160, t, .08); } else { [57, 64, 69, 76].forEach((m, i) => nota(hz(m), t + i * .07, .7, 'triangle', .12)); lp.frequency.setTargetAtTime(380 + forza * forza * 3600, t, .3); } },
