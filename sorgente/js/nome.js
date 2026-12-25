@@ -1,7 +1,7 @@
 // Il nome gigante: ogni lettera cambia larghezza (asse wdth) ma la riga riempie sempre lo schermo.
 export function creaNome(calmo) {
   const box = document.createElement('div'); box.id = 'nome'; box.setAttribute('aria-hidden', 'true');
-  const righe = ['INFINITY', 'REMOTE'].map(p => { const d = document.createElement('div'); const l = [...p].map(c => { const s = document.createElement('span'); s.textContent = c; d.append(s); return { s, a: [], w: 100, v: 0 }; }); box.append(d); return { d, l, base: 100 }; });
+  const righe = ['INFINITY', 'REMOTE'].map(p => { const d = document.createElement('div'); const l = [...p].map(c => { const s = document.createElement('span'); s.textContent = c; s.style.setProperty('--k', d.childElementCount); d.append(s); return { s, a: [], w: 100, v: 0 }; }); box.append(d); return { d, l, base: 100 }; });
   document.body.prepend(box);
   let W = 1, visibile = true, x = -1, y = -1, forza = 0;
   const met = {}; // larghezza di ogni lettera per em a wdth 50, 100, 150

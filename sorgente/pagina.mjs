@@ -38,6 +38,7 @@ export function testata(t, lingua) {
     <label class="lingua"><span class="nascosto">${t.nav.lingua}</span>
       <select id="lingua">${LINGUE.map(([id, n]) => `<option value="${id}"${id === lingua ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
   </nav>
+  <button class="suono" id="suono" type="button" aria-pressed="false" aria-label="${t.nav.musica}" title="${t.nav.musica}"><i></i><i></i><i></i><i></i></button>
   <button class="apri-menu" type="button" aria-expanded="false" aria-controls="menu" data-apri="${t.nav.apri}" data-chiudi="${t.nav.chiudi}">${t.nav.apri}</button>
 </header>`;
 }
@@ -75,6 +76,17 @@ export function contenuto(t) {
         ${t.come.passi.map((p, i) => `<li class="passo" data-passo="${i + 1}"><b class="numero" aria-hidden="true">${i + 1}</b><h3>${p.titolo}</h3><p>${p.testo}</p><p class="dove">${p.dove}</p></li>`).join('')}
       </ol>
       <div class="tacche" aria-hidden="true"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+</section>
+
+<section id="viaggio" class="viaggio" data-campo="cobalto" aria-labelledby="t-via">
+  <div class="fermo">
+    <div class="zona zona-viaggio" data-zona="viaggio" aria-hidden="true"></div>
+    <div class="banda su" aria-hidden="true"></div>
+    <div class="banda giu">
+      <div class="scritta attiva"><h2 id="t-via">${t.viaggio.titolo}</h2><p>${t.viaggio.intro}</p></div>
+      ${[...t.viaggio.tappe, t.viaggio.fine].map(([a, b]) => `<div class="scritta"><h3>${a[0] + a.slice(1).toLowerCase()}</h3><p>${b}</p></div>`).join('')}
     </div>
   </div>
 </section>
@@ -133,12 +145,12 @@ export function contenuto(t) {
 </section>
 
 <section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">
-  <header class="capo"><h2 id="t-lim">${tit(t.limiti.titolo)}</h2><p>${t.limiti.intro}</p></header>
-  <ul>${t.limiti.voci.map(v => `<li><h3>${v.titolo}</h3><p>${v.testo}</p></li>`).join('')}</ul>
+  <div class="duo"><header><h2 id="t-lim">${tit(t.limiti.titolo)}</h2><p>${t.limiti.intro}</p></header><div class="zona zona-limiti" data-zona="limiti" aria-hidden="true"></div></div>
+  <ul>${t.limiti.voci.map(v => `<li><h3>${tit(v.titolo)}</h3><p>${v.testo}</p></li>`).join('')}</ul>
 </section>
 
 <section id="download" class="scarica" data-campo="cobalto" aria-labelledby="t-dl">
-  <header class="capo"><h2 id="t-dl">${tit(t.download.titolo)}</h2><p>${t.download.intro}</p></header>
+  <div class="duo"><header><h2 id="t-dl">${tit(t.download.titolo)}</h2><p>${t.download.intro}</p></header><div class="zona zona-scarica" data-zona="scarica" aria-hidden="true"></div></div>
   <ul class="file">${t.download.righe.map((r, i) => `<li>
     <a href="${DL}${r.nome}"><strong>${['Windows', 'Windows portable', 'Android'][i]}</strong><span class="nome">${r.nome}</span><span class="desc">${r.desc}</span><span class="dim">${r.dim}</span>${giu}</a></li>`).join('')}</ul>
   <div class="dopo"><p>${t.download.dopo}</p>
@@ -162,7 +174,7 @@ export function contenuto(t) {
 </section>
 
 <section id="domande" class="domande" data-campo="notte" aria-labelledby="t-dom">
-  <h2 id="t-dom">${tit(t.domande.titolo)}</h2>
+  <div class="dom-testa"><h2 id="t-dom">${tit(t.domande.titolo)}</h2><div class="zona zona-domande" data-zona="domande" aria-hidden="true"></div></div>
   <div>${t.domande.voci.map(v => `<details name="domande"><summary>${v.q}</summary><p>${cod(v.a)}</p></details>`).join('')}</div>
 </section>`;
 }

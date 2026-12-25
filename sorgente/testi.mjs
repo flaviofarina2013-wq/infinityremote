@@ -18,7 +18,8 @@ export default {
       lingua: 'Lingua',
       apri: 'Menu',
       chiudi: 'Chiudi',
-      su: 'Torna su'
+      su: 'Torna su',
+      musica: 'Musica'
     },
     hero: {
       occhielloBeta: 'beta · Windows + Android',
@@ -241,6 +242,16 @@ export default {
         aperta: 'Porta UDP 21116 aperta: il PC è raggiungibile da Internet.',
         bloccata: 'Con CGNAT la porta resta chiusa, anche con --upnp.'
       }
+    },
+    viaggio: {
+      titolo: 'Dentro il collegamento',
+      intro: 'Un fotogramma parte dal PC e attraversa la tua rete. Seguilo.',
+      tappe: [
+        [ 'VIDEO', 'Lo schermo viaggia in 1920×1080, con H.264, H.265, VP9 o AV1.' ],
+        [ 'AUDIO', 'Il suono del PC arriva in AAC, con circa 21 ms di latenza.' ],
+        [ 'COMANDI', 'Tocchi, mouse e tastiera fanno la strada inversa.' ]
+      ],
+      fine: [ 'Arrivato', 'Il desktop del PC è sul telefono.' ]
     }
   },
   en: {
@@ -261,7 +272,8 @@ export default {
       lingua: 'Language',
       apri: 'Menu',
       chiudi: 'Close',
-      su: 'Back to top'
+      su: 'Back to top',
+      musica: 'Music'
     },
     hero: {
       occhielloBeta: 'beta · Windows + Android',
@@ -480,6 +492,16 @@ export default {
         aperta: 'UDP port 21116 open: the PC is reachable from the Internet.',
         bloccata: 'With CGNAT the port stays closed, even with --upnp.'
       }
+    },
+    viaggio: {
+      titolo: 'Inside the connection',
+      intro: 'A frame leaves the PC and crosses your network. Follow it.',
+      tappe: [
+        [ 'VIDEO', 'The screen travels at 1920×1080, with H.264, H.265, VP9 or AV1.' ],
+        [ 'AUDIO', 'The PC’s sound arrives in AAC, with about 21 ms of latency.' ],
+        [ 'CONTROLS', 'Touches, mouse and keyboard travel the other way.' ]
+      ],
+      fine: [ 'Arrived', 'The PC desktop is on the phone.' ]
     }
   },
   es: {
@@ -500,7 +522,8 @@ export default {
       lingua: 'Idioma',
       apri: 'Menú',
       chiudi: 'Cerrar',
-      su: 'Volver arriba'
+      su: 'Volver arriba',
+      musica: 'Música'
     },
     hero: {
       occhielloBeta: 'beta · Windows + Android',
@@ -727,6 +750,16 @@ export default {
         aperta: 'Puerto UDP 21116 abierto: el PC es accesible desde Internet.',
         bloccata: 'Con CGNAT el puerto sigue cerrado, incluso con --upnp.'
       }
+    },
+    viaggio: {
+      titolo: 'Dentro de la conexión',
+      intro: 'Un fotograma sale del PC y cruza tu red. Síguelo.',
+      tappe: [
+        [ 'VÍDEO', 'La pantalla viaja en 1920×1080, con H.264, H.265, VP9 o AV1.' ],
+        [ 'AUDIO', 'El sonido del PC llega en AAC, con unos 21 ms de latencia.' ],
+        [ 'CONTROL', 'Los toques, el ratón y el teclado hacen el camino inverso.' ]
+      ],
+      fine: [ 'Ha llegado', 'El escritorio del PC está en el teléfono.' ]
     }
   },
   fr: {
@@ -747,7 +780,8 @@ export default {
       lingua: 'Langue',
       apri: 'Menu',
       chiudi: 'Fermer',
-      su: 'Haut de page'
+      su: 'Haut de page',
+      musica: 'Musique'
     },
     hero: {
       occhielloBeta: 'beta · Windows + Android',
@@ -970,6 +1004,16 @@ export default {
         aperta: 'Port UDP 21116 ouvert : le PC est joignable depuis Internet.',
         bloccata: 'Avec le CGNAT, le port reste fermé, même avec --upnp.'
       }
+    },
+    viaggio: {
+      titolo: 'Dans la connexion',
+      intro: 'Une image part du PC et traverse votre réseau. Suivez-la.',
+      tappe: [
+        [ 'VIDÉO', 'L’écran voyage en 1920×1080, en H.264, H.265, VP9 ou AV1.' ],
+        [ 'AUDIO', 'Le son du PC arrive en AAC, avec environ 21 ms de latence.' ],
+        [ 'CONTRÔLE', 'Les gestes, la souris et le clavier font le chemin inverse.' ]
+      ],
+      fine: [ 'Arrivée', 'Le bureau du PC est sur le téléphone.' ]
     }
   }
 };

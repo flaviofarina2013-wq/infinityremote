@@ -148,11 +148,12 @@
     ]
   }
   </script>
-  <script>document.documentElement.classList.add('js')</script>
+  <script>(function(c){c.add('js');if(!location.hash&&!matchMedia('(prefers-reduced-motion:reduce)').matches){c.add('apertura');setTimeout(function(){c.remove('apertura')},7000)}})(document.documentElement.classList)</script>
   <!--STILE-->
   <!--APP-->
 </head>
 <body>
+  <i id="seme" aria-hidden="true"></i>
   <div id="testata"><!--TESTATA--></div>
   <main id="contenuto"><!--CONTENUTO--></main>
   <div id="piede"><!--PIEDE--></div>

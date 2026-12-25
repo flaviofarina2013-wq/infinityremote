@@ -148,12 +148,13 @@
     ]
   }
   </script>
-  <script>document.documentElement.classList.add('js')</script>
+  <script>(function(c){c.add('js');if(!location.hash&&!matchMedia('(prefers-reduced-motion:reduce)').matches){c.add('apertura');setTimeout(function(){c.remove('apertura')},7000)}})(document.documentElement.classList)</script>
   <link rel="preload" href="assets/caratteri/anybody.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="assets/stile-4d941e7a.css">
-  <script type="module" src="assets/app-Z67RQRWO.js"></script>
+  <link rel="stylesheet" href="assets/stile-cc82ba56.css">
+  <script type="module" src="assets/app-E2G56OI4.js"></script>
 </head>
 <body>
+  <i id="seme" aria-hidden="true"></i>
   <div id="testata">
 <a class="salta" href="#contenuto">Salta al contenuto</a>
 <header class="testata">
@@ -167,6 +168,7 @@
     <label class="lingua"><span class="nascosto">Lingua</span>
       <select id="lingua"><option value="it" selected>Italiano</option><option value="en">English</option><option value="es">Español</option><option value="fr">Français</option></select></label>
   </nav>
+  <button class="suono" id="suono" type="button" aria-pressed="false" aria-label="Musica" title="Musica"><i></i><i></i><i></i><i></i></button>
   <button class="apri-menu" type="button" aria-expanded="false" aria-controls="menu" data-apri="Menu" data-chiudi="Chiudi">Menu</button>
 </header></div>
   <main id="contenuto">
@@ -195,6 +197,17 @@
         <li class="passo" data-passo="1"><b class="numero" aria-hidden="true">1</b><h3>Avvia il server</h3><p>Dal menu Start apri Server Rendez-vous. È il programma che tiene l'elenco dei PC collegati e li mette in contatto.</p><p class="dove">rendezvous_server.exe</p></li><li class="passo" data-passo="2"><b class="numero" aria-hidden="true">2</b><h3>Apri l'app sul PC</h3><p>Apri InfinityRemote PC (Host). Il PC si registra e mostra un ID di 9 cifre. Se vuoi, imposta una password.</p><p class="dove">ID a 9 cifre</p></li><li class="passo" data-passo="3"><b class="numero" aria-hidden="true">3</b><h3>Inserisci l'ID sul telefono</h3><p>Installa l'app Telefono, scrivi l'ID del PC e premi CONNETTI AL PC. Sullo schermo compare il desktop del PC.</p><p class="dove">Android 7.0 o successivo</p></li>
       </ol>
       <div class="tacche" aria-hidden="true"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+</section>
+
+<section id="viaggio" class="viaggio" data-campo="cobalto" aria-labelledby="t-via">
+  <div class="fermo">
+    <div class="zona zona-viaggio" data-zona="viaggio" aria-hidden="true"></div>
+    <div class="banda su" aria-hidden="true"></div>
+    <div class="banda giu">
+      <div class="scritta attiva"><h2 id="t-via">Dentro il collegamento</h2><p>Un fotogramma parte dal PC e attraversa la tua rete. Seguilo.</p></div>
+      <div class="scritta"><h3>Video</h3><p>Lo schermo viaggia in 1920×1080, con H.264, H.265, VP9 o AV1.</p></div><div class="scritta"><h3>Audio</h3><p>Il suono del PC arriva in AAC, con circa 21 ms di latenza.</p></div><div class="scritta"><h3>Comandi</h3><p>Tocchi, mouse e tastiera fanno la strada inversa.</p></div><div class="scritta"><h3>Arrivato</h3><p>Il desktop del PC è sul telefono.</p></div>
     </div>
   </div>
 </section>
@@ -277,12 +290,12 @@
 </section>
 
 <section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">
-  <header class="capo"><h2 id="t-lim"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>fa</span></span></h2><p>Rispetto a TeamViewer, AnyDesk e RustDesk ha meno funzioni e nessun servizio gestito: il server lo avvii tu. Ecco il resto.</p></header>
-  <ul><li><h3>È una beta</h3><p>Le versioni pubblicate sono pre-release. Il collegamento telefono → PC è il più provato. PC → PC e PC → telefono sono ancora in prova.</p></li><li><h3>L'APK è firmato con la chiave di debug</h3><p>Va bene per le prove. Un APK con una chiave diversa non aggiorna quello già installato: Android chiede di disinstallare la versione precedente, che perde i dati.</p></li><li><h3>Il traffico non è cifrato</h3><p>Video, audio e comandi viaggiano in chiaro. Usalo su reti di cui ti fidi. Per collegarti da fuori casa passa da una VPN.</p></li><li><h3>Solo Windows e Android</h3><p>Il PC da controllare è Windows. Il controller è Android o un altro PC Windows. Non ci sono versioni per macOS, iOS o Linux.</p></li><li><h3>Fuori casa non sempre funziona</h3><p>Se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.</p></li></ul>
+  <div class="duo"><header><h2 id="t-lim"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>fa</span></span></h2><p>Rispetto a TeamViewer, AnyDesk e RustDesk ha meno funzioni e nessun servizio gestito: il server lo avvii tu. Ecco il resto.</p></header><div class="zona zona-limiti" data-zona="limiti" aria-hidden="true"></div></div>
+  <ul><li><h3><span class="p"><span>È</span></span> <span class="p"><span>una</span></span> <span class="p"><span>beta</span></span></h3><p>Le versioni pubblicate sono pre-release. Il collegamento telefono → PC è il più provato. PC → PC e PC → telefono sono ancora in prova.</p></li><li><h3><span class="p"><span>L'APK</span></span> <span class="p"><span>è</span></span> <span class="p"><span>firmato</span></span> <span class="p"><span>con</span></span> <span class="p"><span>la</span></span> <span class="p"><span>chiave</span></span> <span class="p"><span>di</span></span> <span class="p"><span>debug</span></span></h3><p>Va bene per le prove. Un APK con una chiave diversa non aggiorna quello già installato: Android chiede di disinstallare la versione precedente, che perde i dati.</p></li><li><h3><span class="p"><span>Il</span></span> <span class="p"><span>traffico</span></span> <span class="p"><span>non</span></span> <span class="p"><span>è</span></span> <span class="p"><span>cifrato</span></span></h3><p>Video, audio e comandi viaggiano in chiaro. Usalo su reti di cui ti fidi. Per collegarti da fuori casa passa da una VPN.</p></li><li><h3><span class="p"><span>Solo</span></span> <span class="p"><span>Windows</span></span> <span class="p"><span>e</span></span> <span class="p"><span>Android</span></span></h3><p>Il PC da controllare è Windows. Il controller è Android o un altro PC Windows. Non ci sono versioni per macOS, iOS o Linux.</p></li><li><h3><span class="p"><span>Fuori</span></span> <span class="p"><span>casa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>sempre</span></span> <span class="p"><span>funziona</span></span></h3><p>Se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.</p></li></ul>
 </section>
 
 <section id="download" class="scarica" data-campo="cobalto" aria-labelledby="t-dl">
-  <header class="capo"><h2 id="t-dl"><span class="p"><span>Scarica</span></span> <span class="p"><span>la</span></span> <span class="p"><span>1.9.3</span></span></h2><p>Beta pubblicata il 17 dicembre 2026. I file sono su GitHub Releases.</p></header>
+  <div class="duo"><header><h2 id="t-dl"><span class="p"><span>Scarica</span></span> <span class="p"><span>la</span></span> <span class="p"><span>1.9.3</span></span></h2><p>Beta pubblicata il 17 dicembre 2026. I file sono su GitHub Releases.</p></header><div class="zona zona-scarica" data-zona="scarica" aria-hidden="true"></div></div>
   <ul class="file"><li>
     <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe"><strong>Windows</strong><span class="nome">InfinityRemote-PC-Setup-1.9.3.exe</span><span class="desc">Windows 64 bit. Installer con l'app PC Host e il server.</span><span class="dim">38,1 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
     <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip"><strong>Windows portable</strong><span class="nome">InfinityRemote-PC-Portable-1.9.3.zip</span><span class="desc">Windows 64 bit. Versione portatile, senza installazione e senza server.</span><span class="dim">50,0 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
@@ -308,7 +321,7 @@
 </section>
 
 <section id="domande" class="domande" data-campo="notte" aria-labelledby="t-dom">
-  <h2 id="t-dom"><span class="p"><span>Domande</span></span> <span class="p"><span>frequenti</span></span></h2>
+  <div class="dom-testa"><h2 id="t-dom"><span class="p"><span>Domande</span></span> <span class="p"><span>frequenti</span></span></h2><div class="zona zona-domande" data-zona="domande" aria-hidden="true"></div></div>
   <div><details name="domande"><summary>InfinityRemote è gratuito?</summary><p>Sì. Non ci sono account, abbonamenti o acquisti. Le versioni per Windows e Android si scaricano da GitHub Releases.</p></details><details name="domande"><summary>Serve un account?</summary><p>No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli.</p></details><details name="domande"><summary>Si può usare da fuori casa?</summary><p>Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione <code>--upnp</code> il server la apre sul router. Se il provider usa CGNAT non funziona.</p></details><details name="domande"><summary>Come aiuto un'altra persona?</summary><p>Sul suo PC installi il setup, avvii il server e l'app Host e leggi l'ID di 9 cifre. Sull'altro dispositivo inserisci quell'ID e ti colleghi.</p></details></div>
 </section></main>
   <div id="piede">

@@ -22,8 +22,10 @@ function barra(g, w, h) {
   const b = h * .072; g.fillStyle = 'rgba(11,14,51,.9)'; g.fillRect(0, h - b, w, b);
   ['#c8f751', '#ff6b52', '#f3f5ff', '#5c68ff', '#ffc29e'].forEach((c, i) => { g.fillStyle = c; const s = b * .46; g.fillRect(w / 2 - b * 1.9 + i * b * .8, h - b + (b - s) / 2, s, s); });
 }
-export function scrivania(g, w, h) {
-  sfondo(g, w, h); barra(g, w, h);
+export function scrivania(g, w, h) { sfondo(g, w, h); finestre(g, w, h); }
+// Solo finestra e barra, trasparenti: dietro si vede il mondo 3D dal vivo
+export function finestre(g, w, h) {
+  barra(g, w, h);
   const x = w * .07, y = h * .13, a = w * .36, b = h * .48;
   g.fillStyle = 'rgba(11,14,51,.35)'; g.fillRect(x + w * .012, y + w * .012, a, b);
   g.fillStyle = '#f3f5ff'; g.fillRect(x, y, a, b); g.fillStyle = '#0b0e33'; g.fillRect(x, y, a, h * .07);
@@ -61,7 +63,7 @@ export const VISTA = { alto: .115, basso: .115 + (.406 * 9 / 16) / .878 };
 export function telSessione(g, w, h, scr) {
   testaTel(g, w); g.textAlign = 'left'; g.font = `600 ${w * .056}px ${M}`; g.fillText('847 ••• 722', w * .06, h * .075, w * .56);
   g.fillStyle = '#c8f751'; g.fillRect(w * .73, h * .058, w * .21, h * .034); g.fillStyle = '#0a0a0b'; g.font = `700 ${w * .046}px ${S}`; g.textAlign = 'center'; g.fillText('P2P', w * .835, h * .076);
-  const y0 = h * VISTA.alto, y1 = h * VISTA.basso; g.drawImage(scr, 0, y0, w, y1 - y0);
+  const y0 = h * VISTA.alto, y1 = h * VISTA.basso; g.clearRect(0, y0, w, y1 - y0); g.drawImage(scr, 0, y0, w, y1 - y0);
   g.fillStyle = '#131316'; g.fillRect(0, y1 + h * .015, w, h * .46);
   g.fillStyle = '#3a45c9'; for (let y = y1 + h * .035; y < y1 + h * .46; y += h * .022) for (let x = w * .05; x < w * .97; x += h * .022) g.fillRect(x, y, 2.4, 2.4);
   const by = y1 + h * .49; [['#1b1b20', 0], ['#1b1b20', 1]].forEach(([c, i]) => { g.fillStyle = c; g.fillRect(w * .03 + i * w * .48, by, w * .46, h * .075); });
@@ -82,4 +84,13 @@ export function telHome(g, w, h) {
 export function freccia(g, s) {
   const k = s / 24; g.lineJoin = 'miter'; g.beginPath(); [[3, 2], [3, 19], [7.4, 15.4], [10.4, 22], [13.6, 20.6], [10.7, 14.2], [16.4, 14.2]].forEach(([a, b], i) => g[i ? 'lineTo' : 'moveTo'](a * k, b * k)); g.closePath();
   g.lineWidth = 3.2 * k; g.strokeStyle = '#0b0e33'; g.stroke(); g.fillStyle = '#fff'; g.fill();
+}
+
+// Figure che lo sciame di pixel compone (il grigio resta più sottile)
+export function segno(g, Q, che) {
+  const r = (x, y, a, b) => g.fillRect(x, y, a, b);
+  if (che === 'freccia') { r(17, 4, 12, 18); for (let i = 0; i < 9; i++) r(7 + i * 2 - (i ? 0 : 0), 20 + i * 1.6, 32 - i * 4, 2.6); r(5, 38, 36, 5); r(5, 32, 5, 8); r(36, 32, 5, 8); }
+  if (che === 'monitor') { r(2, 6, 42, 27); r(20, 33, 6, 6); r(12, 39, 22, 4); g.globalCompositeOperation = 'source-atop'; g.fillStyle = '#888'; r(5, 9, 36, 21); g.globalCompositeOperation = 'source-over'; }
+  if (che === 'telefono') { r(11, 1, 24, 44); g.globalCompositeOperation = 'source-atop'; g.fillStyle = '#888'; r(14, 6, 18, 32); g.clearRect(20, 40, 6, 2); g.globalCompositeOperation = 'source-over'; }
+  if (che === 'domanda') { g.font = "900 58px Anybody,'Arial Black',sans-serif"; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillText('?', Q / 2, 43); }
 }

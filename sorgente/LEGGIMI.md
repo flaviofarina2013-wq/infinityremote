@@ -4,7 +4,7 @@
 - `pagina.mjs`: la struttura della pagina.
 - `stile.css`: colori, caratteri e layout.
 - `modello.html`: l'intestazione con i dati per i motori di ricerca.
-- `js/scena.js`: la scena 3D. `js/campo.js`: lo sfondo a pixel. `js/nome.js`: il nome gigante. `js/laboratori.js`: le prove interattive. `js/disegni.js`: le schermate disegnate.
+- `js/scena.js`: la scena 3D. `js/mondo.js`: il paesaggio di cubetti dentro lo schermo. `js/suono.js`: la colonna sonora. `js/campo.js`: lo sfondo a pixel. `js/nome.js`: il nome gigante. `js/laboratori.js`: le prove interattive. `js/disegni.js`: le schermate disegnate.
 
 Per ricostruire `index.html` e `assets/` dopo una modifica:
 
