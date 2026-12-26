@@ -17,7 +17,7 @@ const LOG = [
   ['21:44:30', 'Controller PC registrato! ID: <b>367 ••• 014</b>'],
   ['21:44:30', 'Invio ConnectReq verso <b>847 ••• 722</b>...'],
   ['21:44:30', 'PunchInit ricevuto da <b>847 ••• 722</b> (SessionId=6)'],
-  ['21:44:30', '<em>Tunnel KCP P2P diretto (LAN)</em> con 192.168.1.60:61828'],
+  ['21:44:30', '<em>Tunnel KCP P2P diretto (LAN)</em> con 192.168.1.20:50000'],
   ['21:44:30', 'Sessione stabilita: codec H.264 richiesto, video in arrivo'],
   ['21:44:30', 'Finestra video avviata. Premi Ctrl+Alt+Q per chiudere la sessione.'],
   ['21:45:04', 'Ctrl+Alt+Q: chiusura sessione richiesta.'],
