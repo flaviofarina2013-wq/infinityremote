@@ -48,6 +48,7 @@ class KcpSession {
 
   /// Limiti della finestra adattiva.
   static const int _minAdaptiveWnd = 24;
+  static const int _lanMinWnd = 96;
   static const int _maxAdaptiveWnd = 256;
 
   /// Finestra di burst del pacer: quanti millisecondi di dati possono
@@ -82,13 +83,33 @@ class KcpSession {
 
   int _rxSrtt = 0;
   int _rxRttval = 0;
-  int _rxRto = 100;
-  // RTO minimo 100 ms (era 40): con RTT basso e jitter Wi-Fi, o durante il
-  // burst di un keyframe 1080p (250 KB a 1,5x il bitrate), 40 ms facevano
-  // partire decine di ritrasmissioni inutili al secondo. Il recupero vero
-  // resta affidato a FEC (nessun RTT) e fast-resend (2 ACK); l'RTO è solo
-  // l'ultima risorsa per la coda di un frame.
-  final int _rxMinRto = 100;
+  int _rxRto = 250;
+  // RTO minimo 250 ms: su Tailscale/WAN con RTT 80-130 ms e jitter, 100 ms
+  // faceva partire ritrasmissioni inutili (tutte RTO, nessun fast-resend)
+  // che riempivano la coda e alzavano la latenza. Il recupero rapido resta
+  // affidato a FEC e fast-resend; l'RTO è l'ultima risorsa.
+  final int _rxMinRto = 250;
+
+  /// Segmento confermato più "recente": numero e istante di invio. Tutto ciò
+  /// che è partito prima e non è ancora confermato è, dopo una tolleranza per
+  /// i pacchetti fuori ordine, perso (RACK, RFC 8985).
+  bool _anyAck = false;
+  int _rackSn = 0;
+  int _rackTs = 0;
+
+  /// Tolleranza ai pacchetti fuori ordine (ms). Cresce quando una
+  /// ritrasmissione si rivela inutile e cala piano: su reti ordinate il
+  /// recupero è immediato, sulle altre non si spreca banda.
+  double _reorderMs = 4;
+  int _spuriousResends = 0;
+  int _lastSendMs = 0;
+  bool _probeSent = false;
+  int _lastLossMs = -1;
+  int _tailProbes = 0;
+  bool _flushScheduled = false;
+
+  /// Banda del flusso (byte/ms) da cui dipende il ritmo del pacer.
+  double _targetBytesPerMs = 0;
   /// RTT minimo osservato (con risalita lenta): la differenza con l'RTT
   /// attuale è il ritardo in coda, il segnale che usa WebRTC per capire che
   /// la rete è satura prima che i pacchetti si perdano.
@@ -124,6 +145,10 @@ class KcpSession {
   /// aggiungerebbe solo ritardo.
   int maxQueuedBytes = 0;
 
+  /// Esce esattamente al ritmo di [setSendBudget], senza le accelerazioni
+  /// pensate per i frame video: lo usa il canale dei file.
+  bool steadyPace = false;
+
   KcpSession({
     required this.convId,
     required this.outputCallback,
@@ -134,10 +159,13 @@ class KcpSession {
     this.noCwnd = true,
   }) {
     mss = mtu - headerSize;
-    _tickTimer = Timer.periodic(
-      Duration(milliseconds: intervalMs),
-      (_) => flush(),
-    );
+    _lastTickAt = _nowMs();
+    _tickTimer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
+      final now = _nowMs();
+      if (now - _lastTickAt > intervalMs + _busyLagMs) _busyUntil = now + 5;
+      _lastTickAt = now;
+      flush();
+    });
   }
 
   int get rttMs => _rxSrtt > 0 ? _rxSrtt : _rxRto;
@@ -146,6 +174,66 @@ class KcpSession {
   int get queueDelayMs {
     final min = minRttMs;
     return rttMs > min ? rttMs - min : 0;
+  }
+
+  // RTT minimo delle ultime 8-16 misure (almeno 60 ms) e degli ultimi 5-10 s.
+  static const int _recentSamples = 8;
+  int _recentMin = 0, _recentPrev = 0, _recentAt = 0;
+  int _recentCount = 0, _lastDelayAt = 0;
+  int _baseMin = 0, _basePrev = 0, _baseAt = 0;
+
+  /// Ritardo che resta anche nei momenti migliori: una coda vera lo alza, le
+  /// oscillazioni del Wi-Fi o di un telefono occupato no.
+  int get standingDelayMs {
+    // Con poche misure basta un attimo di fatica del telefono per falsarle.
+    if (_recentPrev == 0 && _recentCount < _recentSamples) return 0;
+    if (_nowMs() - _lastDelayAt > 500) return 0;
+    final recent = _recentPrev > 0 && _recentPrev < _recentMin
+        ? _recentPrev
+        : _recentMin;
+    final base = _basePrev > 0 && _basePrev < _baseMin ? _basePrev : _baseMin;
+    return recent > base ? recent - base : 0;
+  }
+
+  /// Quanto oscilla il ritardo intorno al suo minimo recente.
+  int get delayNoiseMs {
+    if (_recentMin == 0) return 0;
+    final recent = _recentPrev > 0 && _recentPrev < _recentMin
+        ? _recentPrev
+        : _recentMin;
+    return rttMs > recent ? rttMs - recent : 0;
+  }
+
+  // Quando il dispositivo resta indietro (video pesante, grafica) i pacchetti
+  // aspettano lui: quel ritardo non è della rete e non va contato.
+  static const int _busyLagMs = 20;
+  int _lastTickAt = 0, _busyUntil = 0;
+
+  void _trackDelay(int rtt) {
+    final now = _nowMs();
+    final busy =
+        now < _busyUntil || now - _lastTickAt > intervalMs + _busyLagMs;
+    if (busy && now - _lastDelayAt < 400) return;
+    // Zero vuol dire "nessuna misura".
+    final value = rtt < 1 ? 1 : rtt;
+    final stale = now - _lastDelayAt > 500;
+    _lastDelayAt = now;
+    if (stale || (now - _recentAt >= 60 && _recentCount >= _recentSamples)) {
+      _recentPrev = stale ? 0 : _recentMin;
+      _recentMin = value;
+      _recentAt = now;
+      _recentCount = 0;
+    } else if (value < _recentMin) {
+      _recentMin = value;
+    }
+    _recentCount++;
+    if (_baseMin == 0 || now - _baseAt >= 5000) {
+      _basePrev = _baseMin;
+      _baseMin = value;
+      _baseAt = now;
+    } else if (value < _baseMin) {
+      _baseMin = value;
+    }
   }
 
   /// Dimensione del gruppo FEC (0 = spento). Si attiva solo quando il peer
@@ -164,6 +252,14 @@ class KcpSession {
   int get packetsRetransmitted => _packetsRetransmitted;
   int get rtoResends => _rtoResends;
   int get fastResends => _fastResends;
+  int get tailProbes => _tailProbes;
+  int get spuriousResends => _spuriousResends;
+
+  /// Ritrasmissioni dovute a perdite vere (senza sonde e falsi allarmi).
+  int get lossResends {
+    final n = _fastResends + _rtoResends - _spuriousResends;
+    return n > 0 ? n : 0;
+  }
   int get bytesSent => _bytesSent;
   int get pendingSendSegments => _sndQueue.length + _sndBuf.length;
   int get pendingSendBytes => _queuedBytes;
@@ -181,19 +277,19 @@ class KcpSession {
 
   /// Dimensiona pacing e finestra sul bitrate del flusso video.
   ///
-  /// [bitsPerSecond] è il bitrate target del video. Il pacer esce a 1,5x per
-  /// lasciare spazio ai keyframe (che sono 2-3x la media) senza accumulare
-  /// ritardo: la stessa scelta di WebRTC (media rate × moltiplicatore) e del
-  /// video pacing di Sunshine.
+  /// [bitsPerSecond] è il bitrate target del video. Il ritmo del pacer è un
+  /// multiplo che dipende dallo stato della rete, vedi [_updatePace].
   void setSendBudget(int bitsPerSecond) {
     if (bitsPerSecond <= 0) {
       _bytesPerMs = 0;
+      _targetBytesPerMs = 0;
       _creditBytes = 0;
       _lastCreditMs = 0;
       _sndWnd = sndWndMax;
       return;
     }
-    _bytesPerMs = bitsPerSecond / 8000.0 * 1.5;
+    _targetBytesPerMs = bitsPerSecond / 8000.0;
+    _updatePace(_nowMs());
     // Il credito accumulato col bitrate vecchio non deve diventare un burst.
     final cap = _bytesPerMs * _pacerBurstMs + mss + headerSize;
     if (_creditBytes > cap) _creditBytes = cap;
@@ -211,7 +307,46 @@ class KcpSession {
     final srtt = (_rxSrtt > 0 ? _rxSrtt : 50).toDouble();
     final bdpBytes = _bytesPerMs * srtt * 1.25;
     final segments = (bdpBytes / (mss + headerSize)).ceil();
-    _sndWnd = segments.clamp(_minAdaptiveWnd, _maxAdaptiveWnd);
+    // Su una rete locale l'RTT è di pochi ms e il solo BDP costringerebbe un
+    // keyframe a fare molti giri: 100 ms di flusso possono sempre partire.
+    final floor = (_targetBytesPerMs * 100 / (mss + headerSize)).ceil().clamp(
+      _minAdaptiveWnd,
+      _lanMinWnd,
+    );
+    _sndWnd = segments.clamp(floor, _maxAdaptiveWnd);
+  }
+
+  /// Ritmo di uscita dei pacchetti.
+  ///
+  /// Il tempo per spedire un frame è latenza pura: a 1,5x il bitrate un
+  /// keyframe da 100 KB a 4 Mbps impiegava oltre 100 ms anche su una rete
+  /// libera. Finché il ritardo in coda è basso si esce molto più in fretta; si
+  /// torna prudenti appena la rete mostra di riempirsi.
+  void _updatePace(int now) {
+    if (_targetBytesPerMs <= 0) return;
+    if (steadyPace) {
+      _bytesPerMs = _targetBytesPerMs;
+      return;
+    }
+    // Sotto 1 Mbps l'utente ha scelto un profilo per reti lente.
+    final fast = _targetBytesPerMs >= 125;
+    final congested = queueDelayMs > (minRttMs ~/ 3).clamp(15, 40);
+    final recentLoss =
+        _lastLossMs >= 0 && _timeDiff(now, _lastLossMs).abs() < 3000;
+    double factor;
+    double floor;
+    if (_rxSrtt > 0 && congested) {
+      factor = 1.5;
+      floor = 0;
+    } else if (_rxSrtt == 0 || recentLoss) {
+      factor = 2.5;
+      floor = 1500; // 12 Mbps
+    } else {
+      factor = 4;
+      floor = 3750; // 30 Mbps
+    }
+    final paced = _targetBytesPerMs * factor;
+    _bytesPerMs = fast && paced < floor ? floor : paced;
   }
 
   /// [keyframe] concede un burst limitato al messaggio: da usare per gli IDR,
@@ -279,7 +414,9 @@ class KcpSession {
     final bd = ByteData.sublistView(datagram);
     int offset = 0;
     final now = _nowMs();
+    final before = _rcvNxt;
     bool hasAck = false;
+    bool outOfOrder = false;
     int maxAckSn = 0;
 
     while (offset + headerSize <= datagram.length) {
@@ -310,6 +447,12 @@ class KcpSession {
         if (rtt >= 0 && rtt < 10000) {
           _updateRto(rtt);
         }
+        if (!_anyAck || _timeDiff(ts, _rackTs) >= 0) {
+          _anyAck = true;
+          _rackTs = ts;
+          _rackSn = sn;
+        }
+        _checkSpurious(sn, ts, now);
         _parseAck(sn);
         _shrinkBuf();
         if (!hasAck || _timeDiff(sn, maxAckSn) > 0) {
@@ -320,6 +463,7 @@ class KcpSession {
         if (_timeDiff(sn, _rcvNxt + _rcvWnd) < 0) {
           _ackList.add(sn);
           _ackList.add(ts);
+          if (sn != _rcvNxt) outOfOrder = true;
           if (_timeDiff(sn, _rcvNxt) >= 0) {
             final payload = Uint8List.fromList(
               Uint8List.sublistView(datagram, offset, offset + len),
@@ -356,13 +500,54 @@ class KcpSession {
 
     if (hasAck) {
       _parseFastAck(maxAckSn);
+      _probeSent = false;
     }
 
     _tryFecRecover();
-    _deliverReadyMessages();
+    final completed = _deliverReadyMessages();
+
+    // Gli ACK partono subito quando contano (frame completo, buco, molti in
+    // attesa) invece che al prossimo tick: il mittente misura l'RTT vero e
+    // scopre prima cosa manca. Negli altri casi si raggruppano, per non
+    // spedire un pacchetto di conferma ogni pacchetto di dati.
+    final ackNow =
+        _ackList.isNotEmpty &&
+        (completed || outOfOrder || _rcvNxt == before || _ackList.length >= 16);
+    // Una conferma libera spazio nella finestra: i dati fermi escono ora.
+    if (ackNow || (hasAck && (_sndQueue.isNotEmpty || _sndBuf.isNotEmpty))) {
+      _scheduleFlush();
+    }
   }
 
-  void _deliverReadyMessages() {
+  /// L'ACK riporta l'istante di invio della copia arrivata: se non è quello
+  /// dell'ultima spedizione, l'originale era solo in ritardo.
+  void _checkSpurious(int sn, int ts, int now) {
+    for (final seg in _sndBuf) {
+      if (seg.sn != sn) continue;
+      if (seg.xmit > 1 && _timeDiff(seg.ts, ts) > 0) {
+        _spuriousResends++;
+        final needed = _timeDiff(now, ts) - _rxSrtt + 2;
+        if (needed > _reorderMs) _reorderMs = needed.toDouble();
+        if (_reorderMs > 60) _reorderMs = 60;
+      }
+      return;
+    }
+  }
+
+  /// Un solo flush per turno dell'event loop, anche se arrivano molti
+  /// datagrammi insieme.
+  void _scheduleFlush() {
+    if (_flushScheduled) return;
+    _flushScheduled = true;
+    scheduleMicrotask(() {
+      _flushScheduled = false;
+      if (_tickTimer != null) flush();
+    });
+  }
+
+  /// Ritorna vero se ha consegnato almeno un messaggio.
+  bool _deliverReadyMessages() {
+    var delivered = false;
     while (true) {
       // Promuove i segmenti in ordine arrivati fuori sequenza: dopo aver
       // svuotato la coda di consegna la finestra si libera, e senza questa
@@ -374,16 +559,17 @@ class KcpSession {
         _rcvQueue.add(_rcvBuf.removeAt(0));
         _rcvNxt++;
       }
-      if (_rcvQueue.isEmpty) return;
+      if (_rcvQueue.isEmpty) return delivered;
       final first = _rcvQueue.first;
       if (first.frg == 0) {
         _rcvQueue.removeFirst();
+        delivered = true;
         onMessageReceived?.call(first.data);
         continue;
       }
 
       final needed = first.frg + 1;
-      if (_rcvQueue.length < needed) return;
+      if (_rcvQueue.length < needed) return delivered;
 
       // Controlla che i frammenti siano esattamente needed-1..0: un ultimo
       // pezzo con frg diverso significa messaggio corrotto/incompleto.
@@ -412,6 +598,7 @@ class KcpSession {
         assembled.setRange(pos, pos + seg.data.length, seg.data);
         pos += seg.data.length;
       }
+      delivered = true;
       onMessageReceived?.call(assembled);
     }
   }
@@ -421,6 +608,7 @@ class KcpSession {
   /// lascia sempre passare almeno un segmento anche ai bitrate bassi.
   void _refillCredit(int now) {
     if (_bytesPerMs <= 0) return;
+    _updatePace(now);
     if (_lastCreditMs == 0) {
       _lastCreditMs = now;
       _creditBytes = _bytesPerMs * _pacerBurstMs;
@@ -431,7 +619,9 @@ class KcpSession {
     // indietro (NTP).
     final dt = (now - _lastCreditMs) & 0xFFFFFFFF;
     if (dt == 0) return;
-    final cap = _bytesPerMs * _pacerBurstMs + mss + headerSize;
+    // I file recuperano anche le pause più lunghe di un dispositivo occupato.
+    final burstMs = steadyPace ? 50 : _pacerBurstMs;
+    final cap = _bytesPerMs * burstMs + mss + headerSize;
     if (dt > 0x80000000) {
       _lastCreditMs = now;
       _creditBytes = cap;
@@ -499,6 +689,21 @@ class KcpSession {
 
     _buildFecParity();
 
+    // Coda di un frame persa: nessun pacchetto successivo può rivelarlo e si
+    // aspetterebbe l'RTO (250 ms, cioè uno scatto). Dopo due RTT di silenzio
+    // si rispedisce l'ultimo segmento: la sua conferma dice cosa manca.
+    _KcpSegment? probe;
+    if (_rxSrtt > 0 && !_probeSent && _lastSendMs != 0 && _sndBuf.isNotEmpty) {
+      final last = _sndBuf.last;
+      final wait = 2 * _rxSrtt + (4 * _rxRttval).clamp(10, 100);
+      if (last.xmit > 0 &&
+          wait < _rxRto &&
+          _timeDiff(now, _lastSendMs) >= wait) {
+        probe = last;
+      }
+    }
+    final reorderMs = _reorderMs + (_rxRttval >> 1).clamp(0, 20);
+
     for (final seg in _sndBuf) {
       // Prima si decide *se* il segmento va inviato, poi si consuma il
       // credito del pacer: se il credito è finito non si tocca lo stato del
@@ -511,9 +716,15 @@ class KcpSession {
       } else if (_timeDiff(now, seg.resendTs) >= 0) {
         needSend = true;
         isRtoResend = true;
-      } else if (fastResend > 0 && seg.fastAck >= fastResend) {
+      } else if (fastResend > 0 &&
+          _anyAck &&
+          _timeDiff(seg.sn, _rackSn) < 0 &&
+          _timeDiff(_rackTs, seg.ts) >= 0 &&
+          _timeDiff(now, seg.ts) >= _rxSrtt + reorderMs) {
         needSend = true;
         isFastResend = true;
+      } else if (identical(seg, probe)) {
+        needSend = true;
       }
       if (!needSend) continue;
 
@@ -532,6 +743,13 @@ class KcpSession {
       } else {
         seg.xmit++;
         _packetsRetransmitted++;
+        if (isFastResend || isRtoResend) {
+          _lastLossMs = now;
+          _reorderMs = _reorderMs > 4.05 ? _reorderMs - 0.05 : 4;
+        } else {
+          _probeSent = true;
+          _tailProbes++;
+        }
         if (isFastResend) {
           _fastResends++;
           seg.fastAck = 0;
@@ -543,6 +761,7 @@ class KcpSession {
         }
       }
 
+      _lastSendMs = now;
       seg.ts = now;
       seg.wnd = wnd;
       seg.una = _rcvNxt;
@@ -828,6 +1047,7 @@ class KcpSession {
   }
 
   void _updateRto(int rtt) {
+    _trackDelay(rtt);
     if (_rxSrtt == 0) {
       _rxSrtt = rtt;
       _rxRttval = rtt >> 1;
@@ -835,7 +1055,11 @@ class KcpSession {
       int delta = rtt - _rxSrtt;
       if (delta < 0) delta = -delta;
       _rxRttval = (3 * _rxRttval + delta) >> 2;
-      _rxSrtt = (7 * _rxSrtt + rtt) >> 3;
+      // Il primo campione cade spesso mentre l'altro lato apre il video ed è
+      // molto alto: con la media lenta la stima restava sbagliata per secondi.
+      _rxSrtt = rtt * 2 < _rxSrtt
+          ? (_rxSrtt + rtt) >> 1
+          : (7 * _rxSrtt + rtt) >> 3;
       if (_rxSrtt < 1) _rxSrtt = 1;
     }
     final rto = _rxSrtt + (_rxRttval << 2);

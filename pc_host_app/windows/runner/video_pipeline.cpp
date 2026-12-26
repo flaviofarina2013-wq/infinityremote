@@ -1,10 +1,17 @@
 #include "video_pipeline.h"
 
+#include "monitors.h"
+
+#include "adaptive_frame_rate.h"
+#include "h264_low_latency.h"
+
+#include <io.h>
 #include <mmsystem.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace {
@@ -55,6 +62,9 @@ int64_t NowEpochMicros() {
   return static_cast<int64_t>(ul.QuadPart / 10ULL - kEpochDiff);
 }
 
+// Encoder AV1 hardware già risultati assenti (un bit per HwEncoder).
+std::atomic<uint32_t> g_av1_missing{0};
+
 bool DetectKeyframe(const uint8_t* data, size_t len, int codec, bool first) {
   if (first || len == 0) return true;
   if (codec == 1) {  // VP9
@@ -88,6 +98,20 @@ bool DetectKeyframe(const uint8_t* data, size_t len, int codec, bool first) {
   return false;
 }
 
+// Schermata protetta (UAC, blocco): nessuna cattura è possibile e passerà da
+// sola. Cambiare metodo di cattura peggiorerebbe solo il resto della sessione.
+bool IsSecureDesktop() {
+  if (GetSystemMetrics(SM_REMOTESESSION) != 0) return false;
+  HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+  if (!desk) return GetLastError() == ERROR_ACCESS_DENIED;
+  wchar_t name[64]{};
+  DWORD needed = 0;
+  const bool ok = GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name),
+                                            &needed) != 0;
+  CloseDesktop(desk);
+  return ok && _wcsicmp(name, L"Default") != 0;
+}
+
 void FitSize(int src_w, int src_h, int max_w, int max_h, int& dst_w,
              int& dst_h) {
   if (src_w <= 0 || src_h <= 0) {
@@ -113,14 +137,89 @@ VideoPipeline::VideoPipeline(FrameSink sink) : sink_(std::move(sink)) {}
 
 VideoPipeline::~VideoPipeline() { Stop(); }
 
-bool VideoPipeline::InitDxgi() {
+bool VideoPipeline::DuplicateDesktop() {
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+  Microsoft::WRL::ComPtr<IDXGIOutput> output;
+  Microsoft::WRL::ComPtr<IDXGIOutput1> output1;
+  duplicate_error_ = S_OK;
+  MonitorEntry wanted;
+  FindMonitor(monitor_, &wanted);
+  if (FAILED(d3d_device_->QueryInterface(IID_PPV_ARGS(&dxgi_device))) ||
+      FAILED(dxgi_device->GetAdapter(&adapter)) ||
+      FAILED(adapter->EnumOutputs(0, &output))) {
+    return false;
+  }
+  for (UINT i = 0;; ++i) {
+    Microsoft::WRL::ComPtr<IDXGIOutput> candidate;
+    DXGI_OUTPUT_DESC desc{};
+    if (FAILED(adapter->EnumOutputs(i, &candidate))) break;
+    if (SUCCEEDED(candidate->GetDesc(&desc)) && wanted.name == desc.DeviceName) {
+      output = candidate;
+      break;
+    }
+  }
+  if (FAILED(output.As(&output1))) return false;
+  duplicate_error_ = output1->DuplicateOutput(d3d_device_, &dxgi_dupl_);
+  return SUCCEEDED(duplicate_error_) && dxgi_dupl_ != nullptr;
+}
+
+Microsoft::WRL::ComPtr<IDXGIAdapter1> VideoPipeline::AdapterForMonitor() const {
+  Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+  if (monitor_.empty() || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+    return nullptr;
+  }
+  for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &adapter)); ++i) {
+    Microsoft::WRL::ComPtr<IDXGIOutput> output;
+    for (UINT o = 0; SUCCEEDED(adapter->EnumOutputs(o, &output)); ++o) {
+      DXGI_OUTPUT_DESC desc{};
+      if (SUCCEEDED(output->GetDesc(&desc)) && monitor_ == desc.DeviceName) {
+        return adapter;
+      }
+      output.Reset();
+    }
+    adapter.Reset();
+  }
+  return nullptr;
+}
+
+bool VideoPipeline::InitDxgi(bool keep_output_size) {
   if (dxgi_dupl_ && d3d_device_ && d3d_context_ && staging_tex_) return true;
+  // Persa solo la duplicazione (cambio di modalità, UAC, schermo bloccato): si
+  // riapre sullo stesso device, così l'encoder GPU resta vivo e il video
+  // riparte subito invece di fermarsi per tutta la reinizializzazione.
+  if (!dxgi_dupl_ && d3d_device_ && d3d_context_ && staging_tex_ &&
+      SUCCEEDED(d3d_device_->GetDeviceRemovedReason())) {
+    if (DuplicateDesktop()) {
+      DXGI_OUTDUPL_DESC same{};
+      dxgi_dupl_->GetDesc(&same);
+      if (static_cast<int>(same.ModeDesc.Width) == native_w_ &&
+          static_cast<int>(same.ModeDesc.Height) == native_h_) {
+        return true;
+      }
+    } else if (duplicate_error_ == E_ACCESSDENIED ||
+               duplicate_error_ == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE) {
+      return false;
+    }
+  }
   ReleaseDxgi();
 
   D3D_FEATURE_LEVEL level;
-  HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-                                 nullptr, 0, D3D11_SDK_VERSION, &d3d_device_,
-                                 &level, &d3d_context_);
+  // VIDEO_SUPPORT serve all'encoder GPU; i driver che non lo offrono restano
+  // utilizzabili per la sola cattura.
+  HRESULT hr = E_FAIL;
+  const auto monitor_adapter = AdapterForMonitor();
+  for (const UINT flags : {static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT |
+                                             D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+                           0u}) {
+    hr = D3D11CreateDevice(monitor_adapter.Get(),
+                           monitor_adapter ? D3D_DRIVER_TYPE_UNKNOWN
+                                           : D3D_DRIVER_TYPE_HARDWARE,
+                           nullptr, flags, nullptr, 0, D3D11_SDK_VERSION,
+                           &d3d_device_, &level, &d3d_context_);
+    if (SUCCEEDED(hr)) break;
+  }
   if (FAILED(hr) || !d3d_device_ || !d3d_context_) {
     ReleaseDxgi();
     return false;
@@ -133,6 +232,9 @@ bool VideoPipeline::InitDxgi() {
     ReleaseDxgi();
     return false;
   }
+  // Con un gioco che occupa tutta la GPU la cattura finirebbe in fondo alla
+  // coda e il video andrebbe a scatti: la si fa passare davanti.
+  dxgi_device->SetGPUThreadPriority(7);
   IDXGIAdapter* adapter = nullptr;
   hr = dxgi_device->GetParent(__uuidof(IDXGIAdapter),
                               reinterpret_cast<void**>(&adapter));
@@ -162,24 +264,8 @@ bool VideoPipeline::InitDxgi() {
       return false;
     }
   }
-  IDXGIOutput* output = nullptr;
-  hr = adapter->EnumOutputs(0, &output);
   adapter->Release();
-  if (FAILED(hr) || !output) {
-    ReleaseDxgi();
-    return false;
-  }
-  IDXGIOutput1* output1 = nullptr;
-  hr = output->QueryInterface(__uuidof(IDXGIOutput1),
-                              reinterpret_cast<void**>(&output1));
-  output->Release();
-  if (FAILED(hr) || !output1) {
-    ReleaseDxgi();
-    return false;
-  }
-  hr = output1->DuplicateOutput(d3d_device_, &dxgi_dupl_);
-  output1->Release();
-  if (FAILED(hr) || !dxgi_dupl_) {
+  if (!DuplicateDesktop()) {
     ReleaseDxgi();
     return false;
   }
@@ -206,19 +292,14 @@ bool VideoPipeline::InitDxgi() {
   }
 
   // Dimensione del frame che verrà codificato (quella che vede il telefono).
-  int dw = 0;
-  int dh = 0;
-  FitSize(native_w_, native_h_, max_w_, max_h_, dw, dh);
-  out_w_ = dw;
-  out_h_ = dh;
-
-  // Dimensione inviata a ffmpeg: coincide con quella di uscita (fino a
-  // 1920x1080). Se il desktop è più grande si ridimensiona sulla GPU, così
-  // ffmpeg riceve solo i byte del frame 1080p.
-  pipe_w_ = out_w_;
-  pipe_h_ = out_h_;
-  cur_w_ = pipe_w_;
-  cur_h_ = pipe_h_;
+  if (!keep_output_size) {
+    FitSize(native_w_, native_h_, max_w_, max_h_, out_w_, out_h_);
+    pipe_w_ = cur_w_ = out_w_;
+    pipe_h_ = cur_h_ = out_h_;
+  } else {
+    // I pixel del desktop precedente non sono una cattura valida.
+    clean_frame_.clear();
+  }
   x_offsets_.clear();
   x_weight_.clear();
   // Il video processor serve solo se c'è da ridimensionare: a 1080p nativo
@@ -440,6 +521,7 @@ bool VideoPipeline::ScaleWithGpu() {
 }
 
 void VideoPipeline::ReleaseDxgi() {
+  CloseNativeEncoder();
   ReleaseVideoProcessor();
   if (staging_tex_) {
     staging_tex_->Release();
@@ -461,11 +543,15 @@ void VideoPipeline::ReleaseDxgi() {
   native_h_ = 0;
 }
 
-bool VideoPipeline::InitGdiCapture() {
+bool VideoPipeline::InitGdiCapture(bool keep_output_size) {
   if (gdi_mode_ && gdi_bits_) return true;
   ReleaseGdiCapture();
-  const int w = GetSystemMetrics(SM_CXSCREEN);
-  const int h = GetSystemMetrics(SM_CYSCREEN);
+  MonitorEntry monitor;
+  if (!FindMonitor(monitor_, &monitor)) return false;
+  gdi_x_ = monitor.rect.left;
+  gdi_y_ = monitor.rect.top;
+  const int w = monitor.rect.right - monitor.rect.left;
+  const int h = monitor.rect.bottom - monitor.rect.top;
   if (w <= 0 || h <= 0) return false;
   gdi_screen_dc_ = GetDC(nullptr);
   if (!gdi_screen_dc_) return false;
@@ -492,15 +578,11 @@ bool VideoPipeline::InitGdiCapture() {
   gdi_bits_ = bits;
   native_w_ = w;
   native_h_ = h;
-  int dw = 0;
-  int dh = 0;
-  FitSize(native_w_, native_h_, max_w_, max_h_, dw, dh);
-  out_w_ = dw;
-  out_h_ = dh;
-  pipe_w_ = out_w_;
-  pipe_h_ = out_h_;
-  cur_w_ = pipe_w_;
-  cur_h_ = pipe_h_;
+  if (!keep_output_size) {
+    FitSize(native_w_, native_h_, max_w_, max_h_, out_w_, out_h_);
+    pipe_w_ = cur_w_ = out_w_;
+    pipe_h_ = cur_h_ = out_h_;
+  }
   x_offsets_.clear();
   x_weight_.clear();
   video_proc_ok_ = false;
@@ -541,10 +623,16 @@ bool VideoPipeline::CaptureFrameGdi(bool& has_update, bool& idle) {
   has_update = false;
   idle = false;
   if (!gdi_bits_ || !gdi_mem_dc_ || !gdi_screen_dc_) return false;
-  if (!BitBlt(gdi_mem_dc_, 0, 0, native_w_, native_h_, gdi_screen_dc_, 0, 0,
+  if (!BitBlt(gdi_mem_dc_, 0, 0, native_w_, native_h_, gdi_screen_dc_, gdi_x_, gdi_y_,
               SRCCOPY | CAPTUREBLT)) {
+    if (gdi_fail_count_ == 0 || gdi_fail_count_ % 300 == 0) {
+      fprintf(stderr, "[PIPE] BitBlt GDI fallito (errore %lu)\n",
+              static_cast<unsigned long>(GetLastError()));
+    }
+    ++gdi_fail_count_;
     return false;
   }
+  gdi_fail_count_ = 0;
   const uint8_t* src = static_cast<const uint8_t*>(gdi_bits_);
   const size_t pitch = static_cast<size_t>(native_w_) * 4;
   if (cur_w_ == native_w_ && cur_h_ == native_h_) {
@@ -574,7 +662,10 @@ bool VideoPipeline::CaptureFrame(bool& has_update, bool& idle,
   has_update = false;
   idle = false;
   if (gdi_mode_) return CaptureFrameGdi(has_update, idle);
-  if (!InitDxgi()) return false;
+  // Dopo una perdita di DXGI il desktop può avere un'altra dimensione.
+  // Si riscalano i pixel nel formato della pipe già aperta, senza cambiare
+  // la dimensione dichiarata ai decoder mentre arrivano ancora vecchi frame.
+  if (!InitDxgi(true)) return false;
 
   IDXGIResource* resource = nullptr;
   DXGI_OUTDUPL_FRAME_INFO info{};
@@ -583,11 +674,13 @@ bool VideoPipeline::CaptureFrame(bool& has_update, bool& idle,
   if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
     // Nessun frame presentato entro l'attesa: il desktop è fermo.
     idle = true;
+    if (native_mode_.load()) return native_frame_valid_;
     if (clean_frame_.empty()) return false;
     return ComposeFrame(false, has_update);
   }
   if (FAILED(hr)) {
-    ReleaseDxgi();
+    dxgi_dupl_->Release();
+    dxgi_dupl_ = nullptr;
     return false;
   }
 
@@ -595,8 +688,10 @@ bool VideoPipeline::CaptureFrame(bool& has_update, bool& idle,
   // nessun pixel nuovo da codificare, perché il puntatore non fa parte del
   // video. Si evita così una copia della texture e un confronto di 3,7 MB per
   // ogni movimento del mouse, lavoro che rubava tempo alla cattura.
+  const bool have_frame =
+      native_mode_.load() ? native_frame_valid_ : !clean_frame_.empty();
   if (info.AccumulatedFrames == 0 && info.LastPresentTime.QuadPart == 0 &&
-      !clean_frame_.empty()) {
+      have_frame) {
     resource->Release();
     dxgi_dupl_->ReleaseFrame();
     idle = true;
@@ -610,6 +705,17 @@ bool VideoPipeline::CaptureFrame(bool& has_update, bool& idle,
   if (FAILED(qi) || !desktop) {
     dxgi_dupl_->ReleaseFrame();
     return false;
+  }
+  if (native_mode_.load() && native_frame_tex_) {
+    // Tutto in memoria video: colore, scala e codifica li fa la GPU. Un frame
+    // identico al precedente costa poche decine di byte, quindi non serve
+    // leggerlo e confrontarlo con la CPU.
+    d3d_context_->CopyResource(native_frame_tex_.Get(), desktop);
+    desktop->Release();
+    dxgi_dupl_->ReleaseFrame();
+    native_frame_valid_ = true;
+    has_update = true;
+    return true;
   }
   d3d_context_->CopyResource(staging_tex_, desktop);
 
@@ -756,7 +862,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
     return false;
   }
   SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
-  if (!CreatePipe(&out_r, &out_w, &sa, 0)) {
+  if (!CreatePipe(&out_r, &out_w, &sa, 1 << 20)) {
     CloseHandle(in_r);
     CloseHandle(in_w);
     if (error) *error = "CreatePipe(stdout)";
@@ -812,20 +918,23 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   if (codec_ == kCodecH264 || codec_ == kCodecH265) {
     // H.264/H.265: encoder hardware della GPU presente (NVENC per NVIDIA, QSV
     // per Intel, AMF per AMD) e fallback software x264/x265. Stesse logiche di
-    // RustDesk e Sunshine: CBR a bassa latenza, nessun B-frame, AUD per il
-    // parser Annex-B.
+    // RustDesk e Sunshine: bassa latenza, nessun B-frame. Contenitore AVI:
+    // dichiara la lunghezza di ogni frame (vedi AviStreamParser).
     const bool hevc = codec_ == kCodecH265;
     annexb_mode_ = true;
-    output_format = hevc ? L"hevc" : L"h264";
+    avi_.Reset();
+    output_format = L"avi -flush_packets 1";
     if (enc == HwEncoder::kSoftware) {
       cmd += hevc ? L"libx265" : L"libx264";
-      // aud=1 è indispensabile: senza Access Unit Delimiter non sapremmo dove
-      // finisce un frame nel flusso Annex-B.
       if (hevc) {
         cmd += L" -preset ultrafast -tune zerolatency -x265-params "
                L"log-level=error:aud=1:repeat-headers=1:bframes=0:scenecut=0";
       } else {
-        cmd += L" -preset ultrafast -tune zerolatency -profile:v high "
+        // superfast costa ~1 ms in più di ultrafast ma a parità di qualità
+        // usa molta meno banda (CABAC, deblocking, ricerca migliore).
+        cmd += std::thread::hardware_concurrency() >= 8 ? L" -preset superfast"
+                                                        : L" -preset ultrafast";
+        cmd += L" -tune zerolatency -profile:v high -qmin 18 "
                L"-x264-params aud=1:repeat-headers=1:scenecut=0";
       }
       cmd += rate_args(vbv_kbits);
@@ -869,16 +978,13 @@ bool VideoPipeline::StartEncoder(std::string* error) {
       // cioè ~270 ms di latenza nascosta che nessun altro accorgimento
       // recupera.
       cmd += L" -async_depth 1 -bf 0 -slices 1 -latency 1";
-      // AUD obbligatorio: il parser Annex-B taglia i frame sull'Access Unit
-      // Delimiter. Senza, un frame può restare in attesa o accorpare due
-      // frame (scatti e sfarfallio).
       cmd += L" -aud 1";
       // SPS/PPS (e VPS per HEVC) all'inizio di OGNI IDR, come repeat-headers
       // di x264 e come fa Sunshine: così ogni keyframe è autosufficiente e il
       // decoder del telefono/PC può configurarsi anche dopo un cambio codec o
       // una PLI (senza, MediaCodec restava senza csd -> nero/errore).
       // -header_insertion_mode esiste solo in hevc_amf: in h264_amf veniva
-      // ignorata e il parser Annex-B del PC (ParseAnnexB) già antepone i
+      // ignorata: EmitAnnexB antepone i
       // parameter_sets_ a ogni keyframe. -forced_idr 1 è obbligatorio in AMF
       // (default false): senza, la PLI non produce un IDR vero.
       if (hevc) cmd += L" -header_insertion_mode 2";
@@ -895,9 +1001,32 @@ bool VideoPipeline::StartEncoder(std::string* error) {
            L"-tile-columns 2 -frame-parallel 1 -lag-in-frames 0 "
            L"-error-resilient 1";
     cmd += rate_args(vbv_kbits);
+  } else if (enc == HwEncoder::kNvenc) {
+    cmd += L"av1_nvenc -preset p1 -tune ull -rc cbr -zerolatency 1 -delay 0 "
+           L"-rc-lookahead 0 -forced-idr 1";
+    cmd += rate_args(vbv_kbits);
+  } else if (enc == HwEncoder::kQsv) {
+    cmd += L"av1_qsv -preset veryfast -async_depth 1 -bf 0 -low_delay_brc 1 "
+           L"-forced_idr 1";
+    cmd += rate_args(vbv_kbits);
+  } else if (enc == HwEncoder::kAmf) {
+    cmd += L"av1_amf -usage ultralowlatency -quality speed -rc cbr "
+           L"-enforce_hrd 1 -async_depth 1 -forced_idr 1";
+    cmd += rate_args(vbv_kbits);
   } else {
-    cmd += L"libaom-av1 -usage realtime -cpu-used 10 -row-mt 1 "
-           L"-lag-in-frames 0 -tiles 2x2";
+    // -cpu-used accetta al massimo 8: con 10 ffmpeg usciva subito e AV1
+    // restava a 0 fps. Le velocità in tempo reale oltre 8 si chiedono a libaom
+    // con -aom-params.
+    // tune-content=screen (copia di blocchi e tavolozze) su testo che scorre
+    // usa ~7 volte meno banda, con un'immagine più fedele.
+    const unsigned cpus = std::max(2u, std::thread::hardware_concurrency());
+    cmd += L"libaom-av1 -usage realtime -cpu-used 8 -row-mt 1 "
+           L"-lag-in-frames 0";
+    if (software_failures_.load() == 0) {
+      cmd += L" -tiles 4x2 -threads " + std::to_wstring(std::min(8u, cpus));
+      cmd += cpus >= 12 ? L" -aom-params cpu-used=10:tune-content=screen"
+                        : L" -aom-params cpu-used=11:tune-content=screen";
+    }
     cmd += rate_args(vbv_kbits);
   }
   cmd += L" -f " + output_format + L" pipe:1";
@@ -908,7 +1037,19 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   si.wShowWindow = SW_HIDE;
   si.hStdInput = in_r;
   si.hStdOutput = out_w;
-  si.hStdError = nullptr;
+  // Gli errori di ffmpeg finiscono nel log nativo: senza, un encoder che esce
+  // appena avviato non lasciava traccia del motivo.
+  HANDLE err_w = nullptr;
+  const int err_fd = _fileno(stderr);
+  if (err_fd >= 0) {
+    const auto err_h = reinterpret_cast<HANDLE>(_get_osfhandle(err_fd));
+    if (err_h != INVALID_HANDLE_VALUE && err_h != nullptr &&
+        !DuplicateHandle(GetCurrentProcess(), err_h, GetCurrentProcess(),
+                         &err_w, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+      err_w = nullptr;
+    }
+  }
+  si.hStdError = err_w;
 
   PROCESS_INFORMATION pi{};
   std::wstring mutable_cmd = cmd;
@@ -917,6 +1058,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
                                  &pi);
   CloseHandle(in_r);
   CloseHandle(out_w);
+  if (err_w) CloseHandle(err_w);
   if (!ok) {
     CloseHandle(in_w);
     CloseHandle(out_r);
@@ -936,6 +1078,7 @@ bool VideoPipeline::StartEncoder(std::string* error) {
   encoder_pipe_h_ = pipe_h_;
   encoder_fps_ = enc_fps;
   encoder_output_seen_ = false;
+  failure_handled_ = false;
   const int64_t now_ms = static_cast<int64_t>(GetTickCount64());
   encoder_start_ms_ = now_ms;
   last_input_ms_ = now_ms;
@@ -998,46 +1141,180 @@ const char* VideoPipeline::EncoderName(HwEncoder enc) {
 
 std::vector<VideoPipeline::HwEncoder> VideoPipeline::BuildEncoderCandidates()
     const {
-  if (codec_ != kCodecH264 && codec_ != kCodecH265) {
-    return {HwEncoder::kSoftware};
-  }
+  // VP9 non ha encoder hardware utilizzabili qui.
+  if (codec_ == kCodecVp9) return {HwEncoder::kSoftware};
   // Cattura GDI = VM o desktop senza GPU utilizzabile: niente encoder hardware.
   if (gdi_mode_) return {HwEncoder::kSoftware};
   // Ordine in base al produttore della GPU collegata (VendorId PCI), poi gli
   // altri encoder hardware presenti (es. iGPU Intel + scheda NVIDIA) e infine
   // il fallback software.
+  std::vector<HwEncoder> order;
   switch (adapter_vendor_) {
-    case 0x10DE:  // NVIDIA
-      return {HwEncoder::kNvenc, HwEncoder::kQsv, HwEncoder::kAmf,
-              HwEncoder::kSoftware};
     case 0x8086:  // Intel
-      return {HwEncoder::kQsv, HwEncoder::kNvenc, HwEncoder::kAmf,
-              HwEncoder::kSoftware};
+      order = {HwEncoder::kQsv, HwEncoder::kNvenc, HwEncoder::kAmf};
+      break;
     case 0x1002:  // AMD
     case 0x1022:
-      return {HwEncoder::kAmf, HwEncoder::kNvenc, HwEncoder::kQsv,
-              HwEncoder::kSoftware};
+      order = {HwEncoder::kAmf, HwEncoder::kNvenc, HwEncoder::kQsv};
+      break;
     default:
-      return {HwEncoder::kNvenc, HwEncoder::kQsv, HwEncoder::kAmf,
-              HwEncoder::kSoftware};
+      order = {HwEncoder::kNvenc, HwEncoder::kQsv, HwEncoder::kAmf};
+      break;
   }
+  if (codec_ == kCodecAv1) {
+    // Solo le GPU recenti codificano AV1: provare ffmpeg con ognuna costava
+    // ~200 ms l'una, quindi si chiede prima a Windows e non si riprova con
+    // quelle che hanno già detto di no.
+    if (!Av1EncoderAvailable()) return {HwEncoder::kSoftware};
+    order.erase(std::remove_if(order.begin(), order.end(),
+                               [](HwEncoder e) {
+                                 return (g_av1_missing.load() &
+                                         (1u << static_cast<unsigned>(e))) != 0;
+                               }),
+                order.end());
+  }
+  order.push_back(HwEncoder::kSoftware);
+  return order;
 }
 
 bool VideoPipeline::TryAdvanceEncoder() {
   std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
   const size_t next = candidate_index_.load() + 1;
   if (next >= candidates_.size()) return false;
+  if (codec_ == kCodecAv1 && !encoder_output_seen_.load()) {
+    g_av1_missing |= 1u << static_cast<unsigned>(CurrentEncoder());
+  }
   candidate_index_.store(next);
   const HwEncoder enc = CurrentEncoder();
-  // Dopo il fallback software la CPU codifica: tetto a 30 fps.
   if (enc == HwEncoder::kSoftware) {
-    const int capped = std::min(fps_.load(), 30);
+    const int capped = std::min(fps_.load(), SoftwareFpsLimit());
     fps_ = capped;
     if (feed_fps_.load() > capped) feed_fps_ = capped;
   }
   fprintf(stderr, "[PIPE] encoder non disponibile, provo: %s\n",
           EncoderName(enc));
   return true;
+}
+
+void VideoPipeline::OnEncoderFailed() {
+  std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
+  // Cattura e lettore possono accorgersi entrambi della stessa uscita.
+  if (failure_handled_) return;
+  failure_handled_ = true;
+  if (TryAdvanceEncoder()) return;
+  if (encoder_output_seen_.load()) {
+    // Ha funzionato fino a ora: basta riavviarlo.
+    software_failures_ = 0;
+    return;
+  }
+  // Il secondo tentativo usa gli argomenti minimi (vedi StartEncoder): se
+  // fallisce anche quello, riavviare all'infinito non serve.
+  if (++software_failures_ == 2) {
+    fprintf(stderr, "[PIPE] codec %d non utilizzabile su questo PC\n", codec_);
+    if (codec_failed_) codec_failed_(codec_);
+  }
+}
+
+int VideoPipeline::SoftwareFpsLimit() const {
+  // x264 superfast a 1080p60 occupa ~2 core: con 8 thread hardware c'è spazio.
+  // VP9 e AV1 ne vogliono 12 (misurati ~12 ms a frame), x265 costa di più. Sui
+  // PC piccoli e nelle VM 30 fps regolari sono meglio di 60 a singhiozzo.
+  const unsigned cpus = std::thread::hardware_concurrency();
+  if (codec_ == kCodecH264) return cpus >= 8 ? 60 : 30;
+  if (codec_ == kCodecH265) return 30;
+  return cpus >= 12 ? 60 : 30;
+}
+
+VideoPipeline::NativeState VideoPipeline::EnsureNativeEncoder() {
+  if (native_encoder_ && !native_encoder_->failed()) return NativeState::kReady;
+  if (native_encoder_) {
+    // Guasto a video già avviato (driver riavviato, GPU rimossa): si ritenta
+    // con un device nuovo. Se succede di continuo non è un caso isolato.
+    const int64_t alive =
+        static_cast<int64_t>(GetTickCount64()) - native_opened_ms_;
+    native_open_failures_ = alive > 10000 ? 1 : native_open_failures_ + 1;
+    ReleaseDxgi();
+    if (native_open_failures_ >= 3) return NativeState::kUnavailable;
+  }
+  if (!InitDxgi(true)) return NativeState::kRetry;
+
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = static_cast<UINT>(native_w_);
+  desc.Height = static_cast<UINT>(native_h_);
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  native_frame_valid_ = false;
+  if (FAILED(d3d_device_->CreateTexture2D(
+          &desc, nullptr, native_frame_tex_.ReleaseAndGetAddressOf()))) {
+    return NativeState::kUnavailable;
+  }
+  auto encoder = std::make_unique<MfVideoEncoder>();
+  std::string error;
+  const int fps = fps_.load();
+  const int kbps = active_bitrate_kbps_.load();
+  if (!encoder->Open(d3d_device_, codec_ == kCodecH265, native_w_, native_h_,
+                     out_w_, out_h_, fps, kbps,
+                     [this](std::vector<uint8_t>&& payload, bool key,
+                            int64_t pts) {
+                       OnNativeFrame(std::move(payload), key, pts);
+                     },
+                     &error)) {
+    fprintf(stderr, "[PIPE] encoder GPU non disponibile: %s\n", error.c_str());
+    native_frame_tex_.Reset();
+    return NativeState::kUnavailable;
+  }
+  native_encoder_ = std::move(encoder);
+  native_opened_ms_ = static_cast<int64_t>(GetTickCount64());
+  encoder_start_ms_ = native_opened_ms_;
+  encoder_fps_ = fps;
+  encoder_pipe_w_ = pipe_w_;
+  encoder_pipe_h_ = pipe_h_;
+  force_keyframe_ = true;
+  encoder_alive_ = true;
+  fprintf(stderr, "[PIPE] encoder GPU %s avviato (%dx%d, %d kbps, %d fps)\n",
+          native_encoder_->name().c_str(), out_w_, out_h_, kbps, fps);
+  return NativeState::kReady;
+}
+
+void VideoPipeline::CloseNativeEncoder() {
+  if (native_encoder_) {
+    native_encoder_->Close();
+    native_encoder_.reset();
+  }
+  native_frame_tex_.Reset();
+  native_frame_valid_ = false;
+}
+
+void VideoPipeline::FallBackToFfmpeg(const char* reason) {
+  fprintf(stderr, "[PIPE] passo a ffmpeg (%s)\n", reason);
+  CloseNativeEncoder();
+  encoder_alive_ = false;
+  native_mode_ = false;
+  if (IsSoftwareEncoder()) {
+    fps_ = std::min(fps_.load(), SoftwareFpsLimit());
+    feed_fps_ = std::min(feed_fps_.load(), fps_.load());
+  }
+  // La prima cattura deve riempire i buffer in memoria di sistema.
+  frame_.clear();
+  clean_frame_.clear();
+  restart_requested_ = true;
+}
+
+void VideoPipeline::OnNativeFrame(std::vector<uint8_t>&& payload, bool keyframe,
+                                  int64_t pts_us) {
+  // Keyframe troppo grande per il trasporto: si rifà subito, più compresso.
+  if (payload.size() > kMaxFrameBytes) {
+    fprintf(stderr, "[PIPE] frame da %zu byte troppo grande: lo ricomprimo\n",
+            payload.size());
+    shrink_keyframe_ = true;
+    force_keyframe_ = true;
+    return;
+  }
+  if (sink_) sink_(std::move(payload), keyframe, out_w_, out_h_, pts_us);
 }
 
 bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
@@ -1073,9 +1350,17 @@ bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
   max_w_ = max_width > 0 ? max_width : 1920;
   max_h_ = max_height > 0 ? max_height : 1080;
   frame_.clear();
+  clean_frame_.clear();
   x_offsets_.clear();
 
-  if (!InitDxgi()) {
+  // In sessione RDP il compositor non presenta frame a DXGI: la pipeline
+  // parte, ma non esce nessun frame (0 fps). BitBlt GDI legge il desktop
+  // anche fermo e in sessione remota.
+  const bool remote_session = GetSystemMetrics(SM_REMOTESESSION) != 0;
+  if (remote_session) {
+    fprintf(stderr, "[PIPE] sessione RDP: uso cattura GDI\n");
+  }
+  if (remote_session || !InitDxgi()) {
     if (!InitGdiCapture()) {
       if (error) *error = "cattura DXGI/GDI non disponibile";
       return false;
@@ -1091,17 +1376,24 @@ bool VideoPipeline::Start(const std::string& ffmpeg_path, int codec,
   // senza GPU si parte direttamente dal software.
   candidates_ = BuildEncoderCandidates();
   candidate_index_ = 0;
+  software_failures_ = 0;
   encoder_pipe_w_ = 0;
   encoder_pipe_h_ = 0;
   encoder_output_seen_ = false;
-  // Encoder software (VM senza GPU, fallback x264/x265, VP9/AV1): a 1080p
-  // 60 fps la CPU non tiene. Come RustDesk (custom_fps 30) e Sunshine si usa
-  // 30 fps come tetto: meno frame persi e nessuno stallo dell'app.
+  // Encoder GPU nel processo: lo apre il thread di cattura, così i ~150 ms di
+  // apertura del driver non bloccano l'interfaccia e la connessione.
+  native_mode_ = gpu_encoder_allowed_ && !gdi_mode_ &&
+                 (codec_ == kCodecH264 || codec_ == kCodecH265);
+  native_open_failures_ = 0;
+  force_keyframe_ = false;
+  shrink_keyframe_ = false;
+  keyframe_shrink_ = 1;
+  bitrate_state_ = {};
   if (IsSoftwareEncoder()) {
-    fps_ = std::min(fps_.load(), 30);
+    fps_ = std::min(fps_.load(), SoftwareFpsLimit());
   }
   feed_fps_ = fps_.load();
-  if (!StartEncoder(error)) {
+  if (!native_mode_.load() && !StartEncoder(error)) {
     ReleaseDxgi();
     ReleaseGdiCapture();
     return false;
@@ -1130,10 +1422,17 @@ constexpr int64_t kEncoderWarmupMs = 3000;
 
 void VideoPipeline::ApplyCongestionControl() {
   const int64_t now_ms = static_cast<int64_t>(GetTickCount64());
-  if (now_ms - encoder_start_ms_.load() < kEncoderWarmupMs) return;
+  if (now_ms - encoder_start_ms_.load() <
+      (native_mode_.load() ? 500 : kEncoderWarmupMs)) {
+    return;
+  }
 
   const int current = active_bitrate_kbps_.load();
-  const int queue = queue_segments_.load();
+  const bool native = native_mode_.load();
+  // Con lo schermo fermo Dart smette di riportare la coda: un valore vecchio
+  // non descrive più la rete.
+  const bool queue_fresh = GetTickCount64() - queue_ts_ms_.load() < 250;
+  const int queue = native && !queue_fresh ? 0 : queue_segments_.load();
   const double bytes_per_s = static_cast<double>(current) * 1000.0 / 8.0;
   const int rtt_ms = std::min(400, std::max(5, rtt_ms_.load()));
   // In volo "fisiologico" = banda × RTT, più 30 ms di margine. Il confronto
@@ -1151,10 +1450,30 @@ void VideoPipeline::ApplyCongestionControl() {
   const int min_rtt = rtt_min_ms_.load();
   const int queue_delay_ms =
       min_rtt > 0 && rtt_ms > min_rtt ? rtt_ms - min_rtt : 0;
+  if (native) {
+    const double load =
+        static_cast<double>(queue) /
+        (budget + (static_cast<uint64_t>(now_ms) <
+                           keyframe_grace_until_ms_.load()
+                       ? keyframe_segments_.load()
+                       : 0));
+    const int next = adaptive_bitrate::Next(current, requested_bitrate_kbps_,
+                                            load, queue_delay_ms, now_ms,
+                                            bitrate_state_);
+    if (next != current) {
+      active_bitrate_kbps_ = next;
+      bitrate_kbps_ = next;
+      if (native_encoder_) native_encoder_->SetBitrate(next);
+    }
+    return;
+  }
   // Il bitrate si tocca solo quando anche gli FPS sono al minimo: prima si
   // riduce il frame rate (nessun IDR, nessuna catena rotta), poi, se non
   // basta, si riduce il bitrate con un riavvio dell'encoder.
-  const int floor_fps = std::max(10, fps_ / 6);
+  const int cap_fps = fps_cap_.load();
+  const int target_fps_cc =
+      std::max(5, cap_fps > 0 ? std::min(fps_.load(), cap_fps) : fps_.load());
+  const int floor_fps = adaptive_frame_rate::FloorFps(target_fps_cc);
   const bool fps_at_floor = feed_fps_.load() <= floor_fps + 1;
 
   if (queue > static_cast<int>(budget * kQueueHighRatio) ||
@@ -1185,7 +1504,7 @@ void VideoPipeline::ApplyCongestionControl() {
   high_since_ms_ = 0;
 
   if (queue <= static_cast<int>(budget * kQueueLowRatio) &&
-      queue_delay_ms < 25 && feed_fps_.load() >= fps_ - 1) {
+      queue_delay_ms < 40 && feed_fps_.load() >= target_fps_cc - 1) {
     if (low_since_ms_ == 0) low_since_ms_ = now_ms;
     // 6 s di coda bassa (con gli FPS già al massimo) prima di salire.
     if (now_ms - low_since_ms_ < 6000) return;
@@ -1225,48 +1544,31 @@ void VideoPipeline::UpdateAdaptiveFrameRate(int queue_segments,
   const int target_fps =
       std::max(5, cap > 0 ? std::min(base_fps, cap) : base_fps);
   if (feed_fps_.load() > target_fps) feed_fps_ = target_fps;
-  // Mai sotto ~1/6 del frame rate richiesto: un video a 10 fps è fluido,
-  // un video a 2 fps sembra rotto.
-  const int floor_fps = std::max(10, target_fps / 6);
   const int min_rtt = rtt_min_ms_.load();
   const int queue_delay_ms =
       min_rtt > 0 && rtt_ms > min_rtt ? rtt_ms - min_rtt : 0;
-  const double load =
-      budget_segments > 0
-          ? static_cast<double>(queue_segments) / budget_segments
-          : 0.0;
-
-  // Reazione veloce quando la coda si riempie o il ritardo sale sopra il
-  // minimo: si scende a gradini ogni 150 ms, così in mezzo secondo la rete
-  // torna libera senza far crescere il ritardo (evita lo stutter).
-  if (load > 0.85 || queue_delay_ms > 60) {
-    fps_raise_since_ms_ = 0;
-    if (fps_lower_since_ms_ == 0) fps_lower_since_ms_ = now_ms;
-    if (now_ms - fps_lower_since_ms_ >= 150) {
-      const int step = std::max(2, feed_fps_.load() / 6);
-      const int next = std::max(floor_fps, feed_fps_.load() - step);
-      if (next < feed_fps_.load()) {
-        feed_fps_ = next;
-        fprintf(stderr, "[PIPE] rete lenta: fps -> %d (queue=%d/%d delay=%dms)\n",
-                next, queue_segments, budget_segments, queue_delay_ms);
-      }
-      fps_lower_since_ms_ = now_ms;
+  const int before = feed_fps_.load();
+  // L'encoder GPU cambia bitrate a caldo: finché c'è margine si riduce quello
+  // e il movimento resta fluido.
+  if (native_mode_.load() &&
+      active_bitrate_kbps_.load() >
+          adaptive_bitrate::FloorKbps(requested_bitrate_kbps_)) {
+    queue_segments = std::min(queue_segments, budget_segments / 2);
+    if (queue_delay_ms > 80) {
+      fps_lower_since_ms_ = 0;
+      return;
     }
-    return;
   }
-  fps_lower_since_ms_ = 0;
-
-  // Risalita lenta e con isteresi: solo con coda bassa per 700 ms.
-  if (load < 0.45 && queue_delay_ms < 25) {
-    if (fps_raise_since_ms_ == 0) fps_raise_since_ms_ = now_ms;
-    if (now_ms - fps_raise_since_ms_ >= 700) {
-      const int step = std::max(1, feed_fps_.load() / 10);
-      const int next = std::min(target_fps, feed_fps_.load() + step);
-      if (next > feed_fps_.load()) feed_fps_ = next;
-      fps_raise_since_ms_ = now_ms;
+  const auto decision = adaptive_frame_rate::Evaluate(
+      before, target_fps, queue_segments, budget_segments, queue_delay_ms,
+      now_ms, fps_lower_since_ms_, fps_raise_since_ms_);
+  if (decision.feed_fps != before) {
+    feed_fps_ = decision.feed_fps;
+    if (decision.lowered) {
+      fprintf(stderr, "[PIPE] rete lenta: fps -> %d (queue=%d/%d delay=%dms)\n",
+              decision.feed_fps, queue_segments, budget_segments,
+              queue_delay_ms);
     }
-  } else {
-    fps_raise_since_ms_ = 0;
   }
 }
 
@@ -1279,6 +1581,8 @@ void VideoPipeline::Stop() {
   if (reader_thread_.joinable()) reader_thread_.join();
   StopEncoder();
   if (capture_thread_.joinable()) capture_thread_.join();
+  CloseNativeEncoder();
+  native_mode_ = false;
   ReleaseDxgi();
   ReleaseGdiCapture();
   frame_.clear();
@@ -1289,6 +1593,14 @@ void VideoPipeline::RequestKeyframe() {
   if (!running_.load() || !encoder_alive_.load()) return;
   if (restarting_.load()) return;
   const int64_t now_ms = static_cast<int64_t>(GetTickCount64());
+  if (native_mode_.load()) {
+    // Nessun riavvio: il prossimo frame esce come keyframe, ~10 ms dopo.
+    const int64_t previous = last_keyframe_request_ms_.load();
+    if (previous != 0 && now_ms - previous < 150) return;
+    last_keyframe_request_ms_ = now_ms;
+    force_keyframe_ = true;
+    return;
+  }
   // Appena riavviato l'encoder ha già in uscita un IDR: una PLI arrivata in
   // questo momento provocherebbe un altro riavvio a vuoto (video a scatti).
   const int64_t started = encoder_start_ms_.load();
@@ -1335,10 +1647,31 @@ void VideoPipeline::CaptureLoop() {
   // Frame consecutivi senza cambi in modalità GDI (VM): si riduce il
   // ritmo di cattura per non bruciare CPU con BitBlt+copia+confronto.
   int gdi_static_frames = 0;
+  uint64_t capture_failure_since = 0;
   if (feed_fps_.load() <= 0) feed_fps_ = fps_.load();
+  fprintf(stderr, "[PIPE] loop di cattura avviato (gdi=%d, %s, %dx%d -> %dx%d)\n",
+          gdi_mode_ ? 1 : 0, EncoderName(CurrentEncoder()), native_w_,
+          native_h_, out_w_, out_h_);
 
   while (running_.load()) {
-    if (!encoder_alive_.load()) {
+    if (native_mode_.load()) {
+      const NativeState state = EnsureNativeEncoder();
+      if (state == NativeState::kUnavailable) {
+        FallBackToFfmpeg("encoder GPU non disponibile");
+        continue;
+      }
+      if (state == NativeState::kRetry) {
+        const uint64_t now_ms = GetTickCount64();
+        if (capture_failure_since == 0) capture_failure_since = now_ms;
+        if (now_ms - capture_failure_since >= 1500 && !IsSecureDesktop()) {
+          capture_failure_since = 0;
+          ReleaseDxgi();
+          if (InitGdiCapture(true)) FallBackToFfmpeg("cattura GDI");
+        }
+        Sleep(5);
+        continue;
+      }
+    } else if (!encoder_alive_.load()) {
       Sleep(5);
       continue;
     }
@@ -1350,11 +1683,19 @@ void VideoPipeline::CaptureLoop() {
     const int requested_fps = requested_fps_.exchange(0);
     if (requested_fps > 0) {
       int capped_fps = std::max(5, std::min(requested_fps, 120));
-      if (IsSoftwareEncoder() && capped_fps > 30) capped_fps = 30;
+      if (IsSoftwareEncoder()) {
+        capped_fps = std::min(capped_fps, SoftwareFpsLimit());
+      }
       fps_ = capped_fps;
       if (feed_fps_.load() > fps_.load()) feed_fps_ = fps_.load();
       next_allowed = std::chrono::steady_clock::now();
-      if (encoder_fps_.load() != capped_fps && !restart_requested_.load()) {
+      if (native_mode_.load()) {
+        if (encoder_fps_.load() != capped_fps) {
+          CloseNativeEncoder();
+          continue;
+        }
+      } else if (encoder_fps_.load() != capped_fps &&
+                 !restart_requested_.load()) {
         restart_requested_ = true;
       }
     }
@@ -1369,7 +1710,12 @@ void VideoPipeline::CaptureLoop() {
       stable_seconds_ = 0;
       high_samples_ = 0;
       last_bitrate_change_ms_ = static_cast<int64_t>(GetTickCount64());
-      restart_requested_ = true;
+      bitrate_state_ = {};
+      if (native_mode_.load()) {
+        if (native_encoder_) native_encoder_->SetBitrate(requested_kbps);
+      } else {
+        restart_requested_ = true;
+      }
     }
 
     // Il controllo di congestione va valutato a OGNI slot, non solo quando la
@@ -1433,10 +1779,22 @@ void VideoPipeline::CaptureLoop() {
     bool has_update = false;
     bool idle = false;
     if (!CaptureFrame(has_update, idle, acquire_timeout_ms)) {
-      Sleep(1);
+      const uint64_t now_ms = GetTickCount64();
+      if (capture_failure_since == 0) capture_failure_since = now_ms;
+      if (!gdi_mode_ && now_ms - capture_failure_since >= 1500 &&
+          !IsSecureDesktop()) {
+        capture_failure_since = now_ms;
+        ReleaseDxgi();
+        if (InitGdiCapture(true)) {
+          fprintf(stderr, "[PIPE] DXGI non disponibile: passo a GDI senza cambiare formato\n");
+          if (native_mode_.load()) FallBackToFfmpeg("cattura GDI");
+        }
+      }
+      Sleep(5);
       next_allowed = std::chrono::steady_clock::now();
       continue;
     }
+    capture_failure_since = 0;
     const auto t_capture1 = std::chrono::steady_clock::now();
     // Dopo un desktop fermo si riparte subito; altrimenti il prossimo frame
     // può partire un frame interval dopo l'inizio di questa cattura, così la
@@ -1458,8 +1816,8 @@ void VideoPipeline::CaptureLoop() {
     // Se lo schermo ha cambiato risoluzione (es. ingrandito o modalità
     // diversa) l'encoder in esecuzione ha una pipe di un'altra dimensione:
     // va riavviato con le nuove dimensioni prima di scrivere altri frame.
-    if (pipe_w_ != encoder_pipe_w_.load() ||
-        pipe_h_ != encoder_pipe_h_.load()) {
+    if (!native_mode_.load() && (pipe_w_ != encoder_pipe_w_.load() ||
+                                 pipe_h_ != encoder_pipe_h_.load())) {
       if (!restart_requested_.load()) {
         fprintf(stderr,
                 "[PIPE] risoluzione cambiata: %dx%d -> %dx%d, riavvio "
@@ -1473,7 +1831,14 @@ void VideoPipeline::CaptureLoop() {
     }
     const int64_t now = NowEpochMicros();
     const bool keepalive = now - last_send > 250000;
-    if (!has_update && !keepalive) {
+    const bool native = native_mode_.load();
+    if (!has_update && !keepalive && !(native && force_keyframe_.load())) {
+      continue;
+    }
+    // Appena avviati può non esserci ancora nessuna immagine: accodare qui il
+    // suo orario sfasava di un frame quelli di tutta la sessione.
+    if (!native && frame_.empty()) {
+      Sleep(1);
       continue;
     }
 
@@ -1481,14 +1846,31 @@ void VideoPipeline::CaptureLoop() {
     // backpressure, quindi niente code enormi e latenza stabile.
     // Timestamp della cattura accodato PRIMA della scrittura: il thread
     // lettore lo consuma quando il frame esce dall'encoder, nell'ordine giusto.
-    {
+    if (!native) {
       std::lock_guard<std::mutex> lock(pts_mutex_);
       if (pts_queue_.size() >= 120) pts_queue_.pop_front();
       pts_queue_.push_back(now);
     }
     capture_ts_us_ = now;
     bool failed = false;
-    {
+    if (native) {
+      if (!native_encoder_ || !native_frame_valid_) continue;
+      const bool key = force_keyframe_.exchange(false);
+      if (shrink_keyframe_.exchange(false)) {
+        keyframe_shrink_ = std::min(keyframe_shrink_ * 3, 81);
+        native_encoder_->SetBitrate(
+            std::max(300, active_bitrate_kbps_.load() / keyframe_shrink_));
+      } else if (keyframe_shrink_ > 1 && !key) {
+        native_encoder_->SetBitrate(active_bitrate_kbps_.load());
+        keyframe_shrink_ = 1;
+      }
+      if (!native_encoder_->Encode(native_frame_tex_.Get(), now, key)) {
+        // EnsureNativeEncoder riapre o passa a ffmpeg al prossimo giro.
+        fprintf(stderr, "[PIPE] encoder GPU: frame rifiutato\n");
+        native_encoder_->MarkFailed();
+        continue;
+      }
+    } else {
       // Copia locale dell'handle: il lock serve solo a prenderlo, non resta
       // occupato durante WriteFile (che può bloccarsi se l'encoder è fermo).
       std::shared_ptr<StdinPipe> pipe;
@@ -1528,7 +1910,7 @@ void VideoPipeline::CaptureLoop() {
       }
       // Encoder morto durante la scrittura: si prova il candidato successivo
       // (NVENC -> QSV -> AMF -> software) o si riavvia il software.
-      TryAdvanceEncoder();
+      OnEncoderFailed();
       restart_requested_ = true;
       Sleep(20);
       continue;
@@ -1575,6 +1957,10 @@ void VideoPipeline::ReaderLoop() {
     // Cambio di bitrate richiesto dal controllo di congestione: il riavvio
     // dell'encoder avviene qui, perché questo thread è l'unico che legge dal
     // suo stdout.
+    if (native_mode_.load()) {
+      Sleep(5);
+      continue;
+    }
     if (restart_requested_.exchange(false)) {
       std::lock_guard<std::recursive_mutex> enc_lock(encoder_mutex_);
       if (!running_.load()) break;
@@ -1620,7 +2006,7 @@ void VideoPipeline::ReaderLoop() {
           static_cast<int64_t>(GetTickCount64()) - started > 4000) {
         fprintf(stderr, "[PIPE] encoder senza output da 4s: riavvio\n");
         encoder_alive_ = false;
-        TryAdvanceEncoder();
+        OnEncoderFailed();
         restart_requested_ = true;
         Sleep(5);
         continue;
@@ -1640,7 +2026,7 @@ void VideoPipeline::ReaderLoop() {
                 "[PIPE] encoder bloccato (nessun output da %lld ms): riavvio\n",
                 static_cast<long long>(now_ms - last_out));
         encoder_alive_ = false;
-        TryAdvanceEncoder();
+        OnEncoderFailed();
         restart_requested_ = true;
         Sleep(5);
         continue;
@@ -1659,7 +2045,7 @@ void VideoPipeline::ReaderLoop() {
       // il video resterebbe a 0 fps. Si passa al candidato successivo
       // (NVENC -> QSV -> AMF -> software).
       if (!restarting_.load() && !restart_requested_.load()) {
-        TryAdvanceEncoder();
+        OnEncoderFailed();
         restart_requested_ = true;
       }
       Sleep(5);
@@ -1683,7 +2069,12 @@ void VideoPipeline::ReaderLoop() {
     last_output_ms_ = static_cast<int64_t>(GetTickCount64());
 
     if (annexb_mode_) {
-      ParseAnnexB(buffer, emitted, chunk, read);
+      if (!avi_.Feed(chunk.data(), read, [&](std::vector<uint8_t>&& au) {
+            EmitAnnexB(std::move(au), emitted);
+          })) {
+        fprintf(stderr, "[PIPE] uscita di ffmpeg non valida: riavvio\n");
+        restart_requested_ = true;
+      }
       continue;
     }
 
@@ -1703,6 +2094,18 @@ void VideoPipeline::ReaderLoop() {
       if (frame_size == 0 || frame_size > 4u * 1024u * 1024u) {
         buffer.clear();
         offset = 0;
+        break;
+      }
+      if (frame_size > kMaxFrameBytes) {
+        const int lower = std::max(600, active_bitrate_kbps_.load() * 7 / 10);
+        fprintf(stderr, "[PIPE] frame da %u byte troppo grande: %d kbps\n",
+                frame_size, lower);
+        active_bitrate_kbps_ = lower;
+        bitrate_kbps_ = lower;
+        last_bitrate_change_ms_ = GetTickCount64();
+        buffer.clear();
+        offset = 0;
+        restart_requested_ = true;
         break;
       }
       if (buffer.size() - offset - kIvfFrameHeader < frame_size) break;
@@ -1736,9 +2139,7 @@ namespace {
 constexpr int kNalH264Idr = 5;
 constexpr int kNalH264Sps = 7;
 constexpr int kNalH264Pps = 8;
-constexpr int kNalH264Aud = 9;
 
-constexpr int kNalH265Aud = 35;
 constexpr int kNalH265Vps = 32;
 constexpr int kNalH265Sps = 33;
 constexpr int kNalH265Pps = 34;
@@ -1750,136 +2151,54 @@ bool IsH265Keyframe(int type) {
 
 }  // namespace
 
-// H.264 e H.265 arrivano come flusso Annex-B. Il delimitatore di access unit
-// (AUD) viene emesso una volta per frame da AMF, quindi Ã¨ il confine naturale:
-// un frame Ã¨ tutto ciÃ² che sta fra due AUD. In questo modo non serve nessun
-// buffer di "attesa della prossima slice" e il frame parte verso il telefono
-// appena Ã¨ completo.
-bool VideoPipeline::ParseAnnexB(std::vector<uint8_t>& buffer, int& emitted,
-                               const std::vector<uint8_t>& chunk, DWORD read) {
-  buffer.insert(buffer.end(), chunk.data(), chunk.data() + read);
-
-  const int aud = codec_ == kCodecH265 ? kNalH265Aud : kNalH264Aud;
-
-  auto match_start_code = [](const std::vector<uint8_t>& b, size_t i) -> int {
-    if (i + 3 < b.size() && b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 0 &&
-        b[i + 3] == 1) {
-      return 4;
+// Un access unit completo: riconosce i keyframe e fa in modo che ognuno porti
+// con sé SPS/PPS (e VPS), perché il decoder deve poter ripartire da lì.
+void VideoPipeline::EmitAnnexB(std::vector<uint8_t>&& au, int& emitted) {
+  const bool hevc = codec_ == kCodecH265;
+  bool key = false;
+  bool has_sps = false;
+  std::vector<uint8_t> ps;
+  size_t ps_begin = 0;
+  bool in_ps = false;
+  for (size_t i = 0; i + 3 < au.size(); ++i) {
+    if (au[i] != 0 || au[i + 1] != 0 || au[i + 2] != 1) continue;
+    const size_t begin = i > 0 && au[i - 1] == 0 ? i - 1 : i;
+    const int type = hevc ? (au[i + 3] >> 1) & 0x3F : au[i + 3] & 0x1F;
+    if (in_ps) {
+      ps.insert(ps.end(), au.begin() + static_cast<ptrdiff_t>(ps_begin),
+                au.begin() + static_cast<ptrdiff_t>(begin));
+      in_ps = false;
     }
-    if (i + 2 < b.size() && b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1) {
-      return 3;
+    const bool sps = hevc ? type == kNalH265Sps : type == kNalH264Sps;
+    if (sps || (hevc ? type == kNalH265Vps || type == kNalH265Pps
+                     : type == kNalH264Pps)) {
+      if (sps) has_sps = true;
+      ps_begin = begin;
+      in_ps = true;
     }
-    return 0;
-  };
-
-  struct Nal {
-    size_t begin;  // inizio dello start code
-    size_t after;  // primo byte dopo l'header NAL
-    int type;
-  };
-
-  // 1. Individua tutti i NAL presenti nel buffer.
-  std::vector<Nal> nals;
-  size_t i = 0;
-  while (i + 3 < buffer.size()) {
-    const int sc = match_start_code(buffer, i);
-    if (sc == 0) {
-      i++;
-      continue;
+    // Dopo la prima slice non ci sono altri parametri da cercare.
+    if (hevc ? type < 32 : (type >= 1 && type <= 5)) {
+      key = hevc ? IsH265Keyframe(type) : type == kNalH264Idr;
+      break;
     }
-    const size_t header = i + static_cast<size_t>(sc);
-    if (header >= buffer.size()) break;
-    const int type = codec_ == kCodecH265 ? ((buffer[header] >> 1) & 0x3F)
-                                          : (buffer[header] & 0x1F);
-    nals.push_back(Nal{i, header + 1, type});
-    i = header + 1;
+    i += 3;
   }
-
-  // 2. Posizioni degli AUD: ognuno apre un access unit.
-  std::vector<size_t> auds;
-  for (const auto& n : nals) {
-    if (n.type == aud) auds.push_back(n.begin);
+  if (!ps.empty()) parameter_sets_ = ps;
+  if (key && !has_sps && !parameter_sets_.empty()) {
+    au.insert(au.begin(), parameter_sets_.begin(), parameter_sets_.end());
   }
-  // Senza almeno due AUD non sappiamo dove finisce il frame corrente.
-  if (auds.size() < 2) {
-    if (buffer.size() > 8u * 1024u * 1024u) buffer.clear();
-    return true;
-  }
-
-  // 3. Emette tutti i frame completi (fra un AUD e il successivo).
-  for (size_t f = 0; f + 1 < auds.size(); f++) {
-    const size_t from = auds[f];
-    const size_t to = auds[f + 1];
-
-    bool key = false;
-    std::vector<uint8_t> ps;
-    for (const auto& n : nals) {
-      if (n.begin < from || n.begin >= to) continue;
-      if (codec_ == kCodecH265) {
-        if (IsH265Keyframe(n.type)) key = true;
-        if (n.type == kNalH265Vps || n.type == kNalH265Sps ||
-            n.type == kNalH265Pps) {
-          ps.insert(ps.end(), buffer.begin() + static_cast<long>(n.begin),
-                    buffer.begin() + static_cast<long>(n.after));
-          // Il resto del NAL arriva fino al NAL successivo (o a "to").
-          size_t next = to;
-          for (const auto& m : nals) {
-            if (m.begin > n.begin && m.begin < next) next = m.begin;
-          }
-          ps.insert(ps.end(), buffer.begin() + static_cast<long>(n.after),
-                    buffer.begin() + static_cast<long>(next));
-        }
-      } else {
-        if (n.type == kNalH264Idr) key = true;
-        if (n.type == kNalH264Sps || n.type == kNalH264Pps) {
-          size_t next = to;
-          for (const auto& m : nals) {
-            if (m.begin > n.begin && m.begin < next) next = m.begin;
-          }
-          ps.insert(ps.end(), buffer.begin() + static_cast<long>(n.begin),
-                    buffer.begin() + static_cast<long>(next));
-        }
-      }
-    }
-    if (!ps.empty()) parameter_sets_ = ps;
-
-    std::vector<uint8_t> payload(
-        buffer.begin() + static_cast<long>(from),
-        buffer.begin() + static_cast<long>(to));
-
-    // AMF emette SPS/PPS solo all'inizio del flusso: li anteponiamo a ogni
-    // keyframe, altrimenti il telefono non riesce a decodificare dopo una
-    // riconfigurazione o un keyframe perso. Se l'encoder li ripete già nel
-    // keyframe (dopo l'AUD) non si duplicano.
-    const bool has_parameter_sets =
-        !parameter_sets_.empty() &&
-        std::search(payload.begin(), payload.end(), parameter_sets_.begin(),
-                    parameter_sets_.end()) != payload.end();
-    if (key && !parameter_sets_.empty() && !has_parameter_sets) {
-      std::vector<uint8_t> with_ps;
-      with_ps.reserve(parameter_sets_.size() + payload.size());
-      with_ps.insert(with_ps.end(), parameter_sets_.begin(),
-                     parameter_sets_.end());
-      with_ps.insert(with_ps.end(), payload.begin(), payload.end());
-      payload.swap(with_ps);
-    }
-
-    EmitFrame(std::move(payload), key, emitted);
-  }
-
-  // 4. Scarta i frame giÃ  emessi, conservando l'ultimo AUD (frame incompleto).
-  const size_t consumed = auds[auds.size() - 1];
-  buffer.erase(buffer.begin(), buffer.begin() + static_cast<long>(consumed));
-
-  // Un flusso malformato non deve far crescere il buffer senza limite.
-  if (buffer.size() > 8u * 1024u * 1024u) buffer.clear();
-  return true;
+  if (key && !hevc) h264::PatchAccessUnit(au);
+  EmitFrame(std::move(au), key, emitted);
 }
 
 void VideoPipeline::EmitFrame(std::vector<uint8_t>&& payload, bool keyframe,
                               int& emitted) {
   if (payload.empty()) return;
   emitted++;
+  if (emitted == 1 || (keyframe && emitted <= 3)) {
+    fprintf(stderr, "[PIPE] frame %d dal encoder: %zu byte, key=%d, %dx%d\n",
+            emitted, payload.size(), keyframe ? 1 : 0, out_w_, out_h_);
+  }
   if (sink_) {
     sink_(std::move(payload), keyframe, out_w_, out_h_, NextPtsUs());
   }

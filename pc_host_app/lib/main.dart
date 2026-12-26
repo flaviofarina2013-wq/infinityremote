@@ -1,31 +1,48 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'l10n/l10n.dart';
 import 'protocol/rv_protocol.dart';
+import 'screens/host_panels.dart';
 import 'screens/pc_controller_screen.dart';
 import 'services/host_session_controller.dart';
 import 'services/host_ui_prefs.dart';
+import 'session/totp.dart';
+import 'session/ui/kit.dart';
 import 'ui/host_theme.dart';
+import 'ui/language_button.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  L10n.setPreference(HostUiPrefs.loadLanguage());
   runApp(PcHostRemoteApp(launch: PcLaunchOptions.parse(args)));
+  // Partito nascosto con Windows: senza icona non si potrebbe più riaprire.
+  unawaited(HostStartupPanel.restoreTray(force: args.contains('--tray')));
 }
 
 class PcHostRemoteApp extends StatelessWidget {
   final PcLaunchOptions launch;
 
-  const PcHostRemoteApp({
-    super.key,
-    this.launch = const PcLaunchOptions(),
-  });
+  const PcHostRemoteApp({super.key, this.launch = const PcLaunchOptions()});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'InfinityRemote',
-      debugShowCheckedModeBanner: false,
-      theme: HostTheme.build(),
-      home: PcModeShell(launch: launch),
+    return ValueListenableBuilder<String>(
+      valueListenable: L10n.current,
+      builder: (_, language, _) => MaterialApp(
+        title: 'InfinityRemote',
+        debugShowCheckedModeBanner: false,
+        theme: HostTheme.build(),
+        locale: Locale(language),
+        supportedLocales: L10n.languages.keys.map(Locale.new),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        // Anche menu e avvisi restano fuori dall'albero semantico: vedi
+        // ExcludeSemantics nella dashboard.
+        builder: (_, child) => ExcludeSemantics(child: child),
+        home: PcModeShell(launch: launch),
+      ),
     );
   }
 }
@@ -100,22 +117,93 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
   late final TextEditingController _serverPortCtrl;
   final TextEditingController _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
+  late bool _hasPassword;
   bool _topBarHidden = false;
+  bool _passwordOnce = HostUiPrefs.read('password_once') == true;
 
   @override
   void initState() {
     super.initState();
     _topBarHidden = HostUiPrefs.loadTopBarHidden();
+    final server = widget.launch.serverHost == null
+        ? HostUiPrefs.loadServer()
+        : null;
     _serverIpCtrl = TextEditingController(
-      text: widget.launch.serverHost ?? '127.0.0.1',
+      text: widget.launch.serverHost ?? server?.host ?? '127.0.0.1',
     );
     _serverPortCtrl = TextEditingController(
-      text: '${widget.launch.serverPort ?? 21116}',
+      text: '${widget.launch.serverPort ?? server?.port ?? 21116}',
     );
     _passwordCtrl.text = widget.launch.password ?? '';
+    _hasPassword = _passwordCtrl.text.isNotEmpty;
     _ctrl = HostSessionController();
     _ctrl.addListener(_onStateChanged);
-    _connectToServer();
+    _ctrl.onSessionEnded = () {
+      if (mounted && _passwordOnce) _newPassword();
+    };
+    _start();
+  }
+
+  Future<void> _start() async {
+    if (_passwordCtrl.text.isEmpty && HostStartupPanel.remembersPassword) {
+      final saved = await HostStartupPanel.loadPassword();
+      if (!mounted) return;
+      if (saved != null) {
+        _passwordCtrl.text = saved;
+      } else {
+        // Mai restare aperti a tutti credendo di avere una password.
+        _ctrl.addLog('Password salvata illeggibile: accesso con conferma.');
+        _ctrl.setPermissions((p) => p.askEveryTime = true);
+      }
+    }
+    await _connectToServer();
+  }
+
+  /// Server scelto a mano: vale anche al prossimo avvio.
+  Future<void> _changeServer() {
+    final host = _serverIpCtrl.text.trim();
+    if (host.isNotEmpty) {
+      HostUiPrefs.saveServer(
+        host,
+        int.tryParse(_serverPortCtrl.text.trim()) ?? 21116,
+      );
+    }
+    return _connectToServer();
+  }
+
+  void _applyPassword() {
+    _ctrl.updateSessionPassword(_passwordCtrl.text);
+    if (HostStartupPanel.remembersPassword) {
+      unawaited(HostStartupPanel.savePassword(_passwordCtrl.text));
+    }
+    setState(() => _hasPassword = _passwordCtrl.text.isNotEmpty);
+  }
+
+  /// Password casuale, mostrata: va letta a chi si deve collegare.
+  void _newPassword() {
+    _passwordCtrl.text = randomPassword();
+    _obscurePassword = false;
+    _applyPassword();
+  }
+
+  void _setPasswordOnce(bool on) {
+    HostUiPrefs.write('password_once', on);
+    setState(() => _passwordOnce = on);
+    if (on && _passwordCtrl.text.isEmpty) _newPassword();
+  }
+
+  void _copyInvite() {
+    final id = _ctrl.formattedDeviceId;
+    Clipboard.setData(
+      ClipboardData(
+        text:
+            '${tr('Collegati al mio PC con InfinityRemote.')}\n'
+            'ID: $id\n'
+            'Server: ${_ctrl.serverHost}:${_ctrl.serverPort}\n'
+            '${tr('La password te la dico a voce.')}',
+      ),
+    );
+    _showMessage(tr('Invito copiato, senza password.'));
   }
 
   void _onStateChanged() {
@@ -124,6 +212,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
 
   Future<void> _connectToServer() async {
     final port = int.tryParse(_serverPortCtrl.text.trim()) ?? 21116;
+    _hasPassword = _passwordCtrl.text.isNotEmpty;
     await _ctrl.startHost(
       host: _serverIpCtrl.text.trim(),
       port: port,
@@ -149,34 +238,35 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
   void _copy(String value, String what) {
     Clipboard.setData(ClipboardData(text: value));
     _ctrl.addLog('$what copiato negli appunti: $value');
+    _showMessage(tr('Copiato negli appunti'));
+  }
+
+  void _showMessage(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+      );
   }
 
   (String, Color, IconData) _badgeInfo(HostConnectionState state) {
     switch (state) {
       case HostConnectionState.offline:
-        return ('DISCONNESSO', HostColors.danger, Icons.cloud_off_rounded);
+        return (tr('DISCONNESSO'), HostColors.danger, Icons.cloud_off_rounded);
       case HostConnectionState.registering:
-        return (
-          'REGISTRAZIONE...',
-          HostColors.warn,
-          Icons.sync_rounded,
-        );
+        return (tr('REGISTRAZIONE...'), HostColors.warn, Icons.sync_rounded);
       case HostConnectionState.readyOnline:
         return (
-          'PRONTO · ASPETTO UN DISPOSITIVO',
+          tr('PRONTO · ASPETTO UN DISPOSITIVO'),
           HostColors.ok,
           Icons.check_circle_rounded,
         );
       case HostConnectionState.punching:
-        return (
-          'APERTURA NAT...',
-          HostColors.warn,
-          Icons.bolt_rounded,
-        );
+        return (tr('APERTURA NAT...'), HostColors.warn, Icons.bolt_rounded);
       case HostConnectionState.connectedP2pLan:
-        return ('P2P DIRETTO · LAN', HostColors.info, Icons.lan_rounded);
+        return (tr('P2P DIRETTO · LAN'), HostColors.info, Icons.lan_rounded);
       case HostConnectionState.connectedP2pWan:
-        return ('P2P DIRETTO · WAN', HostColors.info, Icons.public_rounded);
+        return (tr('P2P DIRETTO · WAN'), HostColors.info, Icons.public_rounded);
       case HostConnectionState.connectedRelay:
         return ('RELAY KCP', HostColors.warn, Icons.swap_horiz_rounded);
     }
@@ -187,7 +277,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
     final (statusLabel, statusColor, statusIcon) = _badgeInfo(
       _ctrl.connectionState,
     );
-    final isSessionActive = _ctrl.remotePeerId != null;
+    final isSessionActive = _ctrl.isSessionActive;
 
     return ExcludeSemantics(
       // The Windows accessibility bridge crashes (native APPCRASH in
@@ -209,11 +299,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                     curve: Curves.easeOutCubic,
                     alignment: Alignment.topCenter,
                     child: _topBarHidden
-                        ? _buildCompactBar(
-                            statusLabel,
-                            statusColor,
-                            statusIcon,
-                          )
+                        ? _buildCompactBar(statusLabel, statusColor, statusIcon)
                         : _buildTopBar(
                             statusLabel,
                             statusColor,
@@ -280,12 +366,21 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
             ],
           ),
           const SizedBox(width: 18),
-          StatusPill(label: statusLabel, color: statusColor, icon: statusIcon),
-          const Spacer(),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: StatusPill(
+                label: statusLabel,
+                color: statusColor,
+                icon: statusIcon,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
           if (isSessionActive) ...[
             Row(
               children: [
-                const MicroLabel('Remoto'),
+                MicroLabel(tr('Remoto')),
                 const SizedBox(width: 8),
                 Text(
                   RvProtocol.formatDeviceId(_ctrl.remotePeerId!),
@@ -310,15 +405,16 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
               icon: const Icon(Icons.swap_horiz_rounded, size: 16),
-              label: const Text(
-                'Controlla un dispositivo',
+              label: Text(
+                tr('Controlla un dispositivo'),
                 style: TextStyle(fontSize: 12),
               ),
             ),
             const SizedBox(width: 6),
           ],
+          const LanguageButton(),
           IconButton(
-            tooltip: 'Nascondi la barra superiore (F10)',
+            tooltip: tr('Nascondi la barra superiore (F10)'),
             onPressed: _toggleTopBar,
             icon: const Icon(Icons.keyboard_arrow_up_rounded),
           ),
@@ -346,19 +442,25 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           Container(
             width: 6,
             height: 6,
-            decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            statusLabel,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.9,
+            decoration: BoxDecoration(
               color: statusColor,
+              shape: BoxShape.circle,
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              statusLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.9,
+                color: statusColor,
+              ),
+            ),
+          ),
           if (widget.onSwitchToController != null)
             TextButton(
               onPressed: widget.onSwitchToController,
@@ -367,8 +469,8 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 visualDensity: VisualDensity.compact,
               ),
-              child: const Text(
-                'Controlla un dispositivo',
+              child: Text(
+                tr('Controlla un dispositivo'),
                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
               ),
             ),
@@ -380,8 +482,8 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
               visualDensity: VisualDensity.compact,
             ),
             icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
-            label: const Text(
-              'Mostra barra (F10)',
+            label: Text(
+              tr('Mostra barra (F10)'),
               style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
             ),
           ),
@@ -401,6 +503,8 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _buildLeftColumn(),
+                const SizedBox(height: 14),
+                _buildTelemetryPanel(),
                 const SizedBox(height: 14),
                 SizedBox(height: 320, child: _buildLogsPanel()),
               ],
@@ -436,22 +540,35 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
   }
 
   Widget _buildLeftColumn() {
-    final isSessionActive = _ctrl.remotePeerId != null;
+    final isSessionActive = _ctrl.isSessionActive;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        HostApprovalCard(_ctrl),
         _buildIdentityPanel(isSessionActive),
+        const SizedBox(height: 14),
+        if (isSessionActive) ...[
+          HostSessionPanel(_ctrl),
+          const SizedBox(height: 14),
+        ],
+        HostPermissionsPanel(_ctrl),
+        const SizedBox(height: 14),
+        HostSecurityPanel(_ctrl),
+        const SizedBox(height: 14),
+        HostStartupPanel(password: () => _passwordCtrl.text),
         const SizedBox(height: 14),
         _buildServerPanel(),
         const SizedBox(height: 14),
         _buildStreamPanel(),
+        const SizedBox(height: 14),
+        HostAccessPanel(_ctrl, onChanged: () => setState(() {})),
       ],
     );
   }
 
   Widget _buildIdentityPanel(bool isSessionActive) {
     return HostPanel(
-      title: 'Il tuo ID dispositivo',
+      title: tr('Il tuo ID dispositivo'),
       action: TextButton.icon(
         onPressed: _ctrl.myDeviceId == null
             ? null
@@ -461,7 +578,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         icon: const Icon(Icons.copy_rounded, size: 15),
-        label: const Text('Copia ID', style: TextStyle(fontSize: 12)),
+        label: Text(tr('Copia ID'), style: TextStyle(fontSize: 12)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -487,25 +604,37 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           ),
           const SizedBox(height: 14),
           CopyRow(
-            label: 'IP in casa',
+            label: tr('IP in casa'),
             value: _ctrl.myLanIp,
-            hint: 'Mettilo come ID host dal dispositivo in Wi-Fi',
+            hint: tr(
+              'Indirizzo di questo PC per i dispositivi sulla stessa rete',
+            ),
             onCopy: () => _copy(_ctrl.myLanIp, 'IP LAN'),
           ),
           if (_ctrl.myRemoteIp.isNotEmpty) ...[
             const SizedBox(height: 8),
             CopyRow(
-              label: 'IP da fuori',
+              label: tr('IP da fuori'),
               value: _ctrl.myRemoteIp,
-              hint: 'Indirizzo della VPN, usalo fuori casa',
+              hint: tr('Indirizzo della VPN, usalo fuori casa'),
               onCopy: () => _copy(_ctrl.myRemoteIp, 'IP VPN'),
             ),
           ],
           const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: _ctrl.myDeviceId == null ? null : _copyInvite,
+              style: Ui.outlined(),
+              icon: const Icon(Icons.person_add_alt_rounded, size: 16),
+              label: Text(tr('Copia un invito')),
+            ),
+          ),
+          const SizedBox(height: 10),
           Text(
             'Server ${_ctrl.serverHost}:${_ctrl.serverPort}   ·   '
-            'Endpoint pubblico ${_ctrl.myPublicEndpoint}   ·   '
-            'Peer online ${_ctrl.onlinePeersCount}',
+            '${tr('Endpoint pubblico')} ${_ctrl.myPublicEndpoint}   ·   '
+            '${tr('Dispositivi online')} ${_ctrl.onlinePeersCount}',
             style: const TextStyle(fontSize: 11.5, color: HostColors.muted),
           ),
           const SizedBox(height: 16),
@@ -516,12 +645,12 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                   controller: _passwordCtrl,
                   obscureText: _obscurePassword,
                   decoration: InputDecoration(
-                    labelText: 'Password di sessione (opzionale)',
-                    hintText: 'Vuota = accesso libero',
+                    labelText: tr('Password di sessione (opzionale)'),
+                    hintText: tr('Vuota = accesso libero'),
                     suffixIcon: IconButton(
                       tooltip: _obscurePassword
-                          ? 'Mostra password'
-                          : 'Nascondi password',
+                          ? tr('Mostra password')
+                          : tr('Nascondi password'),
                       icon: Icon(
                         _obscurePassword
                             ? Icons.visibility_rounded
@@ -535,20 +664,61 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: tr('Crea una password'),
+                onPressed: _newPassword,
+                icon: const Icon(Icons.casino_outlined, size: 19),
+              ),
+              const SizedBox(width: 6),
               FilledButton.tonalIcon(
-                onPressed: () =>
-                    _ctrl.updateSessionPassword(_passwordCtrl.text),
+                onPressed: () {
+                  _applyPassword();
+                  _showMessage(tr('Password aggiornata'));
+                },
                 style: FilledButton.styleFrom(
                   backgroundColor: HostColors.surfaceAlt,
                   foregroundColor: HostColors.text,
                   side: const BorderSide(color: HostColors.line),
                 ),
                 icon: const Icon(Icons.lock_reset_rounded, size: 16),
-                label: const Text('Applica'),
+                label: Text(tr('Applica')),
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          UiSwitch(
+            tr('Password nuova dopo ogni sessione'),
+            tr('Chi si è collegato non può tornare senza chiedertela'),
+            _passwordOnce,
+            _setPasswordOnce,
+          ),
+          if (!_hasPassword) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Icon(
+                  Icons.lock_open_rounded,
+                  size: 15,
+                  color: HostColors.warn,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    tr(
+                      tr(
+                        'Senza password chiunque conosca l\'ID può collegarsi a questo PC.',
+                      ),
+                    ),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: HostColors.warn,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (isSessionActive) ...[
             const SizedBox(height: 14),
             SizedBox(
@@ -564,8 +734,9 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                 onPressed: _ctrl.disconnectActiveClient,
                 icon: const Icon(Icons.call_end_rounded, size: 18),
                 label: Text(
-                  'Disconnetti dispositivo '
-                  '(${RvProtocol.formatDeviceId(_ctrl.remotePeerId!)})',
+                  tr('Disconnetti dispositivo ({id})', {
+                    'id': RvProtocol.formatDeviceId(_ctrl.remotePeerId!),
+                  }),
                 ),
               ),
             ),
@@ -577,17 +748,17 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
 
   Widget _buildServerPanel() {
     return HostPanel(
-      title: 'Server rendez-vous',
+      title: tr('Server rendez-vous'),
       child: Row(
         children: [
           Expanded(
             flex: 3,
             child: TextField(
               controller: _serverIpCtrl,
-              decoration: const InputDecoration(
-                labelText: 'IP o dominio del server',
+              decoration: InputDecoration(
+                labelText: tr('IP o dominio del server'),
               ),
-              onSubmitted: (_) => _connectToServer(),
+              onSubmitted: (_) => _changeServer(),
             ),
           ),
           const SizedBox(width: 10),
@@ -596,15 +767,15 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
             child: TextField(
               controller: _serverPortCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Porta'),
-              onSubmitted: (_) => _connectToServer(),
+              decoration: InputDecoration(labelText: tr('Porta')),
+              onSubmitted: (_) => _changeServer(),
             ),
           ),
           const SizedBox(width: 10),
           FilledButton.icon(
-            onPressed: _connectToServer,
+            onPressed: _changeServer,
             icon: const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('Connetti'),
+            label: Text(tr('Connetti')),
           ),
         ],
       ),
@@ -613,7 +784,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
 
   Widget _buildStreamPanel() {
     return HostPanel(
-      title: 'Video e controlli',
+      title: tr('Video e controlli'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -662,10 +833,11 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
             label: 'Bitrate',
             value: '${_ctrl.targetBitrateKbps} kbps',
             slider: Slider(
-              value: _ctrl.targetBitrateKbps.toDouble(),
-              min: 500,
+              // Il controller può chiedere fino a 300 kbps e 5 fps (rete lenta).
+              value: _ctrl.targetBitrateKbps.clamp(300, 20000).toDouble(),
+              min: 300,
               max: 20000,
-              divisions: 39,
+              divisions: 197,
               onChanged: (v) {
                 _ctrl.updateStreamSettings(bitrateKbps: v.round());
               },
@@ -675,10 +847,10 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
             label: 'FPS',
             value: '${_ctrl.targetFps}',
             slider: Slider(
-              value: _ctrl.targetFps.toDouble(),
-              min: 10,
+              value: _ctrl.targetFps.clamp(5, 60).toDouble(),
+              min: 5,
               max: 60,
-              divisions: 10,
+              divisions: 11,
               onChanged: (v) {
                 _ctrl.updateStreamSettings(fps: v.round());
               },
@@ -686,12 +858,12 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           ),
           const SizedBox(height: 4),
           _switchRow(
-            'Consenti mouse e tastiera dal dispositivo remoto',
+            tr('Consenti mouse e tastiera dal dispositivo remoto'),
             _ctrl.allowRemoteInput,
             (v) => _ctrl.updateStreamSettings(remoteInput: v),
           ),
           _switchRow(
-            'Appunti sincronizzati in entrambe le direzioni',
+            tr('Appunti sincronizzati in entrambe le direzioni'),
             _ctrl.syncClipboard,
             (v) => _ctrl.updateStreamSettings(clipboard: v),
           ),
@@ -743,14 +915,17 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
         ? '${_ctrl.captureBackend} ${_ctrl.captureMsAvg.round()}ms'
         : _ctrl.captureBackend;
     return HostPanel(
-      title: 'Prestazioni live',
+      title: tr('Prestazioni live'),
       child: Wrap(
         spacing: 18,
         runSpacing: 16,
         children: [
+          MetricTile(label: tr('Sessione'), value: tr(_ctrl.sessionPhaseLabel)),
           MetricTile(
-            label: 'FPS live',
-            value: _ctrl.liveFps.toStringAsFixed(1),
+            label: tr('FPS accodati'),
+            value: _ctrl.remotePeerId == null
+                ? '—'
+                : _ctrl.liveFps.toStringAsFixed(1),
             color: HostColors.accent,
           ),
           MetricTile(
@@ -759,11 +934,11 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           ),
           MetricTile(label: 'RTT', value: '${_ctrl.liveRttMs} ms'),
           MetricTile(
-            label: 'Frame persi',
+            label: tr('Frame persi'),
             value: '${_ctrl.droppedFps}/s',
             color: _ctrl.droppedFps > 0 ? HostColors.warn : null,
           ),
-          MetricTile(label: 'Cattura', value: captureValue),
+          MetricTile(label: tr('Cattura'), value: captureValue),
         ],
       ),
     );
@@ -771,7 +946,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
 
   Widget _buildLogsPanel() {
     return HostPanel(
-      title: 'Registro eventi',
+      title: tr('Registro eventi'),
       action: TextButton.icon(
         onPressed: _ctrl.logs.isEmpty ? null : _ctrl.clearLogs,
         style: TextButton.styleFrom(
@@ -779,7 +954,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         icon: const Icon(Icons.delete_sweep_rounded, size: 15),
-        label: const Text('Pulisci', style: TextStyle(fontSize: 12)),
+        label: Text(tr('Pulisci'), style: TextStyle(fontSize: 12)),
       ),
       child: Expanded(
         child: Container(
@@ -790,9 +965,9 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
             border: Border.all(color: HostColors.line),
           ),
           child: _ctrl.logs.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text(
-                    'Nessun evento.',
+                    tr('Nessun evento.'),
                     style: TextStyle(fontSize: 12, color: HostColors.muted),
                   ),
                 )
@@ -813,9 +988,7 @@ class _HostDashboardScreenState extends State<HostDashboardScreen> {
                         style: HostType.mono.copyWith(
                           fontSize: 11.5,
                           height: 1.35,
-                          color: isAlert
-                              ? HostColors.warn
-                              : HostColors.muted,
+                          color: isAlert ? HostColors.warn : HostColors.muted,
                         ),
                       ),
                     );

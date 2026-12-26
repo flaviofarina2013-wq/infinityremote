@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../l10n/l10n.dart';
+
 /// Protocollo binario RV v2 (Big-Endian) conforme al 100% a:
 /// - `rendezvous_server/src/protocol.rs`
 /// - `pc_host_app/lib/protocol/rv_protocol.dart`
@@ -28,6 +30,11 @@ class RvProtocol {
   static const int opDiscoverReq = 0x12;
   static const int opDiscoverAck = 0x13;
 
+  // Facoltativi: un server vecchio non li conosce e non risponde.
+  static const int opPresenceReq = 0x14;
+  static const int opPresenceAck = 0x15;
+  static const int maxPresenceIds = 64;
+
   // Tipi dispositivo
   static const int devicePcHost = 0x01;
   static const int deviceMobileController = 0x02;
@@ -45,6 +52,7 @@ class RvProtocol {
   static const int errUnauthorized = 3;
   static const int errSelfConnect = 4;
   static const int errUpdateRequired = 5;
+  static const int errBusy = 6;
 
   // Messaggi applicativi dentro KCP
   static const int msgVideoFrame = 0x20;
@@ -70,6 +78,12 @@ class RvProtocol {
   static const int ctrlSetCodecVp9 = 0x02;
   static const int ctrlSetCodecAv1 = 0x03;
   static const int ctrlSetCodecH264 = 0x06;
+
+  /// Valore di [ctrlSetCodecH264] quando il codec è "Auto" e il controller sa
+  /// decodificare bene anche H.265: l'host usa H.265 se ha l'encoder hardware
+  /// (stessa qualità con circa un terzo di banda in meno). Gli host vecchi
+  /// ignorano il valore e restano su H.264.
+  static const int codecHintHevcOk = 1;
   static const int ctrlSetCodecH265 = 0x07;
   static const int ctrlSetTargetBitrateKbps = 0x04;
   static const int ctrlSetTargetFps = 0x05;
@@ -78,6 +92,10 @@ class RvProtocol {
   static const int ctrlSetFecGroup = 0x08;
   /// Il decoder del telefono non tiene il passo: `value` = FPS suggeriti.
   static const int ctrlDecoderBusy = 0x09;
+  /// Risoluzione massima richiesta dal controller: `value` = altezza
+  /// (1080, 720, 480 o 360). Il PC riavvia la pipeline a quella dimensione.
+  static const int ctrlSetMaxResolution = 0x0A;
+  static const int ctrlSetAudioEnabled = 0x0B; // 0 = spento, 1 = acceso.
 
   // Tipi InputEvent
   static const int inputMouseMoveNorm = 1;
@@ -139,17 +157,23 @@ class RvProtocol {
   static String describeConnectError(int code) {
     switch (code) {
       case errPeerOffline:
-        return 'Il PC Host risulta offline o non registrato.';
+        return tr('Il dispositivo remoto risulta offline o non registrato.');
       case errWrongPassword:
-        return 'Password errata per questo PC Host.';
+        return tr('Password errata per questo dispositivo.');
       case errUnauthorized:
-        return 'Sessione non autorizzata: rieffettua la registrazione.';
+        return tr('Sessione non autorizzata: ripeti la registrazione.');
       case errSelfConnect:
-        return 'Impossibile connettersi al proprio stesso ID.';
+        return tr('Non puoi connetterti al tuo stesso ID.');
       case errUpdateRequired:
-        return 'App non aggiornata: aggiorna questa app e il PC Host all\'ultima versione.';
+        return tr(
+          'App non aggiornata: installa l\'ultima versione su entrambi i dispositivi.',
+        );
+      case errBusy:
+        return tr(
+          'Dispositivo occupato: una sessione è già attiva. Riprova quando sarà libero.',
+        );
       default:
-        return 'Errore di connessione (codice $code).';
+        return tr('Errore di connessione (codice {code}).', {'code': code});
     }
   }
 
@@ -207,21 +231,42 @@ class RvProtocol {
     return pkt;
   }
 
-  /// 0x05 ConnectReq: [source_id:4][target_id:4][token:16][pass_hash:32] (56B payload -> 60B tot)
+  /// 0x05 ConnectReq v2: [source_id:4][target_id:4][token:16][pass_hash:32]
+  /// [attempt_id:4] (60B payload -> 64B tot)
   static Uint8List encodeConnectReq({
     required int sourceId,
     required int targetId,
     required Uint8List token16,
     required Uint8List passHash32,
+    required int attemptId,
   }) {
     assert(token16.length == 16);
     assert(passHash32.length == 32);
-    final pkt = _buildHeader(opConnectReq, 56);
+    final pkt = _buildHeader(opConnectReq, 60);
     final bd = ByteData.sublistView(pkt);
     bd.setUint32(4, sourceId, Endian.big);
     bd.setUint32(8, targetId, Endian.big);
     pkt.setRange(12, 28, token16);
     pkt.setRange(28, 60, passHash32);
+    bd.setUint32(60, attemptId, Endian.big);
+    return pkt;
+  }
+
+  /// 0x14 PresenceReq: [source_id:4][token:16][n:1][device_id:4]*n
+  static Uint8List encodePresenceReq({
+    required int sourceId,
+    required Uint8List token16,
+    required List<int> ids,
+  }) {
+    assert(ids.isNotEmpty && ids.length <= maxPresenceIds);
+    final pkt = _buildHeader(opPresenceReq, 21 + ids.length * 4);
+    final bd = ByteData.sublistView(pkt);
+    bd.setUint32(4, sourceId, Endian.big);
+    pkt.setRange(8, 24, token16);
+    bd.setUint8(24, ids.length);
+    for (final (i, id) in ids.indexed) {
+      bd.setUint32(25 + i * 4, id, Endian.big);
+    }
     return pkt;
   }
 
@@ -390,6 +435,7 @@ class RvProtocol {
           publicIp: _readIpv4(bd, 8),
           publicPort: bd.getUint16(12, Endian.big),
           status: bd.getUint8(14),
+          instanceId: data.length >= 23 ? bd.getUint64(15, Endian.big) : 0,
         );
 
       case opHeartbeatPong:
@@ -401,7 +447,8 @@ class RvProtocol {
 
       case opPunchInit:
         // v1: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][role:1]
-        // v2: come v1 + [session_id:4] prima di role (25B payload)
+        // v2: come v1 + [session_id:4] prima di role (25B payload, 29B tot)
+        // v2 con attempt_id: + [attempt_id:4] in coda (29B payload, 33B tot)
         if (data.length < (legacy ? 25 : 29)) return null;
         return PunchInitPacket(
           peerId: bd.getUint32(4, Endian.big),
@@ -412,6 +459,10 @@ class RvProtocol {
           convId: bd.getUint32(20, Endian.big),
           sessionId: legacy ? 0 : bd.getUint32(24, Endian.big),
           role: bd.getUint8(legacy ? 24 : 28),
+          attemptId:
+              (!legacy && data.length >= 33)
+                  ? bd.getUint32(29, Endian.big)
+                  : 0,
         );
 
       case opConnectErr:
@@ -456,6 +507,14 @@ class RvProtocol {
       case opDiscoverAck:
         if (data.length < 6) return null;
         return DiscoverAckPacket(serverPort: bd.getUint16(4, Endian.big));
+
+      case opPresenceAck:
+        // [n:1] poi n volte [device_id:4][stato:1]
+        if (data.length < 5 || data.length < 5 + data[4] * 5) return null;
+        return PresenceAckPacket({
+          for (var i = 0; i < data[4]; i++)
+            bd.getUint32(5 + i * 5, Endian.big): data[9 + i * 5],
+        });
 
       default:
         return null;
@@ -506,11 +565,13 @@ class RegisterAckPacket extends RvPacket {
   final String publicIp;
   final int publicPort;
   final int status;
+  final int instanceId;
   RegisterAckPacket({
     required this.assignedId,
     required this.publicIp,
     required this.publicPort,
     required this.status,
+    this.instanceId = 0,
   });
 }
 
@@ -532,6 +593,7 @@ class PunchInitPacket extends RvPacket {
   final int convId;
   final int sessionId;
   final int role;
+  final int attemptId;
   PunchInitPacket({
     required this.peerId,
     required this.peerPublicIp,
@@ -541,6 +603,7 @@ class PunchInitPacket extends RvPacket {
     required this.convId,
     required this.sessionId,
     required this.role,
+    this.attemptId = 0,
   });
 }
 
@@ -590,6 +653,13 @@ class DisconnectNotifyPacket extends RvPacket {
 class DiscoverAckPacket extends RvPacket {
   final int serverPort;
   DiscoverAckPacket({required this.serverPort});
+}
+
+/// Stato dei dispositivi chiesti: 0 spento, 1 acceso, 2 in una sessione.
+class PresenceAckPacket extends RvPacket {
+  final Map<int, int> states;
+
+  PresenceAckPacket(this.states);
 }
 
 class AudioFramePacket {

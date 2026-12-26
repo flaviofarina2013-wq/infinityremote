@@ -24,6 +24,11 @@ class PcAudioPlayer {
         private const val RATE = 48000
         private const val CHANNELS = 2
         private const val MAX_QUEUE = 80
+        // Un frame AAC dura ~21 ms. Dopo un blocco della rete gli arretrati
+        // arrivano tutti insieme: senza un tetto l'audio resterebbe indietro
+        // rispetto al video per tutta la sessione.
+        private const val LATE_FRAMES = 12
+        private const val KEEP_FRAMES = 4
         // AudioSpecificConfig: AAC-LC (2), 48 kHz (indice 3), stereo (2).
         private val AAC_LC_48K_STEREO = byteArrayOf(0x11, 0x90.toByte())
     }
@@ -89,6 +94,9 @@ class PcAudioPlayer {
             val info = MediaCodec.BufferInfo()
 
             while (running) {
+                if (queue.size > LATE_FRAMES) {
+                    while (queue.size > KEEP_FRAMES) queue.poll()
+                }
                 val item = queue.poll(100, TimeUnit.MILLISECONDS)
                 if (item != null) feed(c, item.first, item.second)
                 drain(c, info)

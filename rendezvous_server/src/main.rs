@@ -199,6 +199,12 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// Identificatore dell'istanza del server, diverso dopo ogni riavvio.
+fn server_instance_id() -> u64 {
+    static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| now_millis().wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+}
+
 fn send_back(
     socket: &UdpSocket,
     stats: &mut Telemetry,
@@ -240,7 +246,7 @@ fn handle_datagram(
             pass_hash,
         } => {
             match registry.register_or_refresh(token, device_type, src_addr, lan_addr, pass_hash) {
-                Ok((assigned_id, public_addr, is_new)) => {
+                Ok((assigned_id, public_addr, is_new, revoked)) => {
                     println!(
                         "[REGISTER] ID={} ({}) | Pub={} | LAN={} | {}",
                         format_device_id(assigned_id),
@@ -258,10 +264,41 @@ fn handle_datagram(
                             assigned_id,
                             public_addr,
                             status: 0,
+                            instance_id: server_instance_id(),
                         },
                         incoming_version,
                         src_addr,
                     );
+                    // Nuova registrazione con indirizzo o credenziali cambiati:
+                    // il server ha revocato le sessioni del dispositivo e lo
+                    // comunica a entrambi i lati, anche se in P2P.
+                    for notice in revoked {
+                        if let Some(sock) = notice.recipient_sock {
+                            let other_id = if notice.session.source_id == notice.recipient_id {
+                                notice.session.target_id
+                            } else {
+                                notice.session.source_id
+                            };
+                            println!(
+                                "[REVOKE] Sessione {} revocata per {}; avviso a {}",
+                                notice.session.session_id,
+                                format_device_id(assigned_id),
+                                format_device_id(notice.recipient_id)
+                            );
+                            send_back(
+                                socket,
+                                stats,
+                                tx_buf,
+                                &Packet::DisconnectNotify {
+                                    source_id: other_id,
+                                    target_id: notice.recipient_id,
+                                    session_id: notice.session.session_id,
+                                },
+                                PROTOCOL_VERSION,
+                                sock,
+                            );
+                        }
+                    }
                     // Se arriva un client dall'IP pubblico significa che il port
                     // forwarding sul router funziona: lo segnaliamo una volta.
                     if !stats.wan_seen && !is_private_ipv4(src_addr.ip()) {
@@ -283,6 +320,7 @@ fn handle_datagram(
                             assigned_id: 0,
                             public_addr: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
                             status: err_status,
+                            instance_id: server_instance_id(),
                         },
                         incoming_version,
                         src_addr,
@@ -318,6 +356,7 @@ fn handle_datagram(
             target_id,
             token,
             pass_hash,
+            attempt_id,
         } => {
             if incoming_version == LEGACY_PROTOCOL_VERSION {
                 // Client non aggiornato: nessuna sessione creata, risposta esplicita.
@@ -336,6 +375,7 @@ fn handle_datagram(
                     &Packet::ConnectErr {
                         target_id,
                         err_code: protocol::ConnectErrCode::UpdateRequired,
+                        attempt_id,
                     },
                     incoming_version,
                     src_addr,
@@ -343,7 +383,9 @@ fn handle_datagram(
                 return;
             }
             stats.punch_requests += 1;
-            match registry.initiate_connection(source_id, target_id, token, pass_hash, src_addr) {
+            match registry
+                .initiate_connection(source_id, target_id, token, pass_hash, src_addr, attempt_id)
+            {
                 Ok(pair) => {
                     println!(
                         "[PUNCH] {} -> {} | ConvID={} | SessionID={} | Pub: {} <-> {} | LAN: {} <-> {}",
@@ -366,6 +408,7 @@ fn handle_datagram(
                             conv_id: pair.conv_id,
                             session_id: pair.session_id,
                             role: PunchRole::Host,
+                            attempt_id: pair.attempt_id,
                         },
                         tx_buf,
                     );
@@ -382,6 +425,7 @@ fn handle_datagram(
                             conv_id: pair.conv_id,
                             session_id: pair.session_id,
                             role: PunchRole::Client,
+                            attempt_id: pair.attempt_id,
                         },
                         tx_buf,
                     );
@@ -403,6 +447,7 @@ fn handle_datagram(
                         &Packet::ConnectErr {
                             target_id,
                             err_code,
+                            attempt_id,
                         },
                         incoming_version,
                         src_addr,
@@ -534,7 +579,24 @@ fn handle_datagram(
             CloseOutcome::Rejected => {
                 stats.dropped_packets += 1;
             }
-            CloseOutcome::AlreadyClosed => {}
+            CloseOutcome::AlreadyClosed => {
+                if let Some(target_sock) =
+                    registry.confirm_closed_target(session_id, source_id, target_id, src_addr)
+                {
+                    send_back(
+                        socket,
+                        stats,
+                        tx_buf,
+                        &Packet::DisconnectNotify {
+                            source_id,
+                            target_id,
+                            session_id,
+                        },
+                        PROTOCOL_VERSION,
+                        target_sock,
+                    );
+                }
+            }
         },
 
         Packet::DiscoverReq => {
@@ -544,6 +606,22 @@ fn handle_datagram(
                 println!("[DISCOVER] Risposta inviata a {}", src_addr);
             }
         }
+
+        Packet::PresenceReq {
+            source_id,
+            token,
+            ids,
+        } => match registry.presence(source_id, token, src_addr, &ids) {
+            Some(states) => send_back(
+                socket,
+                stats,
+                tx_buf,
+                &Packet::PresenceAck { states },
+                incoming_version,
+                src_addr,
+            ),
+            None => stats.dropped_packets += 1,
+        },
 
         _ => {
             stats.dropped_packets += 1;
@@ -970,6 +1048,7 @@ mod tests {
                 target_id: host_id,
                 token: phone_token,
                 pass_hash: [0x99u8; 32],
+                attempt_id: 0,
             },
             &mut pkt_buf,
         );
@@ -990,6 +1069,7 @@ mod tests {
             Packet::ConnectErr {
                 target_id: host_id,
                 err_code: ConnectErrCode::InvalidPassword,
+                attempt_id: 0,
             }
         );
 
@@ -1000,6 +1080,7 @@ mod tests {
                 target_id: host_id,
                 token: phone_token,
                 pass_hash: host_pass,
+                attempt_id: 0,
             },
             &mut pkt_buf,
         );
@@ -1208,7 +1289,8 @@ mod tests {
         assert_eq!(stats.relayed_kcp_bytes, relayed_bytes_before);
         let drops_after_stale = stats.dropped_packets;
 
-        // Disconnessione duplicata: nessun inoltro, nessun drop.
+        // Disconnessione duplicata: il server conferma di nuovo la revoca
+        // al peer senza ripristinare la sessione e senza droppare.
         encode_packet(
             &Packet::DisconnectNotify {
                 source_id: phone_id,
@@ -1228,9 +1310,17 @@ mod tests {
             &mut stats,
             21116,
         );
-        expect_nothing(&pc_host);
+        let (len_d2, _) = pc_host.recv_from(&mut rx_host).unwrap();
+        assert_eq!(
+            parse_packet(&rx_host[..len_d2]).unwrap(),
+            Packet::DisconnectNotify {
+                source_id: phone_id,
+                target_id: host_id,
+                session_id,
+            }
+        );
         assert_eq!(stats.dropped_packets, drops_after_stale);
-        assert_eq!(stats.tx_packets, tx_before);
+        assert_eq!(stats.tx_packets, tx_before + 1);
 
         // Nuova connessione tra gli stessi peer -> nuova sessione
         encode_packet(
@@ -1239,6 +1329,7 @@ mod tests {
                 target_id: host_id,
                 token: phone_token,
                 pass_hash: host_pass,
+                attempt_id: 0,
             },
             &mut pkt_buf,
         );
@@ -1446,6 +1537,7 @@ mod tests {
                 target_id: host_id,
                 token: phone_token,
                 pass_hash: host_pass,
+                attempt_id: 0,
             },
             LEGACY_PROTOCOL_VERSION,
             &mut pgkt,
@@ -1469,6 +1561,7 @@ mod tests {
             Packet::ConnectErr {
                 target_id: host_id,
                 err_code: ConnectErrCode::UpdateRequired,
+                attempt_id: 0,
             }
         );
         assert_eq!(stats.punch_requests, 0);

@@ -33,6 +33,18 @@ final class RemoteVideoTexture: NSObject, FlutterTexture {
 final class VideoToolboxStreamDecoder {
     private static let codecVP9: Int = 1
     private static let codecAV1: Int = 2
+    private static let codecH264: Int = 3
+    private static let codecHEVC: Int = 4
+
+    private static func cmCodecType(for codec: Int) -> CMVideoCodecType? {
+        switch codec {
+        case codecH264: return kCMVideoCodecType_H264
+        case codecHEVC: return kCMVideoCodecType_HEVC
+        case codecVP9: return kCMVideoCodecType_VP9
+        case codecAV1: return kCMVideoCodecType_AV1
+        default: return nil
+        }
+    }
 
     private weak var textureRegistry: FlutterTextureRegistry?
     private let texture = RemoteVideoTexture()
@@ -56,9 +68,11 @@ final class VideoToolboxStreamDecoder {
     }
 
     func isCodecSupported(_ codec: Int) -> Bool {
-        let cmCodec: CMVideoCodecType = (codec == Self.codecAV1) ? kCMVideoCodecType_AV1 : kCMVideoCodecType_VP9
+        // Mappa esplicitamente i quattro codec del protocollo
+        // (1=VP9, 2=AV1, 3=H.264, 4=H.265) e rifiuta sconosciuti o assenti.
+        guard let cmCodec = Self.cmCodecType(for: codec) else { return false }
         if #available(iOS 14.0, *) {
-            return VTIsHardwareDecodeSupported(cmCodec) || codec == Self.codecVP9
+            return VTIsHardwareDecodeSupported(cmCodec)
         }
         return false
     }
@@ -67,7 +81,9 @@ final class VideoToolboxStreamDecoder {
         releaseSession()
         let safeW = max(width, 16)
         let safeH = max(height, 16)
-        let cmCodec: CMVideoCodecType = (codec == Self.codecAV1) ? kCMVideoCodecType_AV1 : kCMVideoCodecType_VP9
+        guard let cmCodec = Self.cmCodecType(for: codec), isCodecSupported(codec) else {
+            return false
+        }
 
         var desc: CMVideoFormatDescription?
         let statusDesc = CMVideoFormatDescriptionCreate(

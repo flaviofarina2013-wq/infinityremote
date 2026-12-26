@@ -19,18 +19,25 @@ class NativeVideoPipeline {
     required this.onEncodedFrame,
     this.onLog,
     this.onBitrateChanged,
+    this.onCodecFailed,
   });
 
   final void Function(EncodedVideoPacket packet) onEncodedFrame;
   final void Function(String message)? onLog;
   /// Bitrate effettivo dell'encoder: il pacer KCP deve seguirlo.
   final void Function(int kbps)? onBitrateChanged;
+  /// Nessun encoder di questo PC riesce a usare il codec richiesto: senza un
+  /// cambio di codec il video resterebbe a 0 fps.
+  final void Function(int codec)? onCodecFailed;
 
   bool _running = false;
+  bool _starting = false;
   bool get isRunning => _running;
+  int _streamId = 0;
 
   static bool _handlerInstalled = false;
   static NativeVideoPipeline? _active;
+  static int _nextStreamId = 0;
 
   /// Installa (una volta sola) il gestore dei frame provenienti da C++.
   void install() {
@@ -41,13 +48,25 @@ class NativeVideoPipeline {
     _handlerInstalled = true;
     _active = this;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onEncodedFrame') {
+      if (call.method == 'onCodecFailed') {
+        final active = _active;
         final args = call.arguments as Map<dynamic, dynamic>;
+        if (active != null && args['streamId'] == active._streamId) {
+          active.onCodecFailed?.call(args['codec'] as int? ?? 0);
+        }
+        return null;
+      }
+      if (call.method == 'onEncodedFrame') {
+        final active = _active;
+        if (active == null || !active._running) return null;
+        final args = call.arguments as Map<dynamic, dynamic>;
+        final streamId = args['streamId'] as int?;
+        if (streamId == null || streamId != active._streamId) return null;
         final bytes = args['bytes'] as Uint8List?;
         if (bytes == null || bytes.isEmpty) return null;
         final kbps = args['bitrateKbps'] as int? ?? 0;
-        if (kbps > 0) _active?.onBitrateChanged?.call(kbps);
-        _active?.onEncodedFrame(
+        if (kbps > 0) active.onBitrateChanged?.call(kbps);
+        active.onEncodedFrame(
           EncodedVideoPacket(
             codec: _activeCodec,
             isKeyframe: args['keyframe'] as bool? ?? false,
@@ -60,6 +79,15 @@ class NativeVideoPipeline {
       }
       return null;
     });
+  }
+
+  /// Vero se la GPU di questo PC ha un encoder H.265.
+  static Future<bool> hasHevcEncoder() async {
+    try {
+      return await _channel.invokeMethod<bool>('hasHevcEncoder') ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   static const int captureWidth = 1920;
@@ -75,9 +103,13 @@ class NativeVideoPipeline {
     required int fps,
     int maxWidth = captureWidth,
     int maxHeight = captureHeight,
+    String monitor = '',
   }) async {
     install();
     _activeCodec = codec;
+    final streamId = ++_nextStreamId;
+    _streamId = streamId;
+    _starting = true;
     try {
       final ok = await _channel.invokeMethod<bool>('start', {
         'ffmpegPath': ffmpegPath,
@@ -86,22 +118,41 @@ class NativeVideoPipeline {
         'fps': fps,
         'maxWidth': maxWidth,
         'maxHeight': maxHeight,
+        'monitor': monitor,
+        'streamId': streamId,
       });
-      _running = ok == true;
-      return _running;
+      // Fermata (o riavviata) mentre partiva: lo 'stop' è già in coda dopo
+      // questo 'start', la pipeline non è più di chi l'ha chiesta.
+      if (_streamId != streamId) return false;
+      _starting = false;
+      if (ok != true) {
+        _running = false;
+        if (_streamId == streamId) _streamId = 0;
+        return false;
+      }
+      _running = true;
+      return true;
     } on MissingPluginException {
+      if (_streamId != streamId) return false;
+      _starting = false;
       _running = false;
+      _streamId = 0;
       return false;
     } catch (e) {
       onLog?.call('Pipeline nativa non disponibile: $e');
+      if (_streamId != streamId) return false;
+      _starting = false;
       _running = false;
+      if (_streamId == streamId) _streamId = 0;
       return false;
     }
   }
 
   Future<void> stop() async {
-    if (!_running) return;
+    if (!_running && !_starting) return;
     _running = false;
+    _starting = false;
+    _streamId = 0;
     try {
       await _channel.invokeMethod('stop');
     } catch (_) {}
@@ -157,6 +208,26 @@ class NativeVideoPipeline {
           .invokeMethod('setFpsCap', {'fps': fps})
           .catchError((_) => null),
     );
+  }
+
+  /// Contatori della coda nativa dei frame postati al thread UI: postati,
+  /// consegnati, scartati per arretrato, in attesa. Null se non disponibili.
+  Future<Map<String, int>?> getFrameStats() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getStats',
+      );
+      if (raw == null) return null;
+      return {
+        'posted': (raw['posted'] as num?)?.toInt() ?? 0,
+        'dispatched': (raw['dispatched'] as num?)?.toInt() ?? 0,
+        'dropped': (raw['dropped'] as num?)?.toInt() ?? 0,
+        'pending': (raw['pending'] as num?)?.toInt() ?? 0,
+        'gdi': (raw['gdi'] as num?)?.toInt() ?? 0,
+      };
+    } catch (_) {
+      return null;
+    }
   }
 
   void updateQueueDepth(int segments) {

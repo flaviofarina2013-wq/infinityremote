@@ -16,8 +16,29 @@ permissions:
   contents: read
 
 jobs:
+  # Senza i segreti di firma l'APK non si può costruire: il job apk viene
+  # saltato con un avviso, invece di far fallire tutto il workflow.
+  firma:
+    name: Segreti di firma
+    runs-on: ubuntu-latest
+    outputs:
+      pronta: ${{ steps.segreti.outputs.pronta }}
+    steps:
+      - id: segreti
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "pronta=si" >> "$GITHUB_OUTPUT"
+          else
+            echo "pronta=no" >> "$GITHUB_OUTPUT"
+            echo "::warning::Segreti di firma Android mancanti: nessun APK viene costruito."
+          fi
+
   apk:
     name: APK telefono firmato
+    needs: firma
+    if: needs.firma.outputs.pronta == 'si'
     runs-on: windows-latest
     defaults:
       run:

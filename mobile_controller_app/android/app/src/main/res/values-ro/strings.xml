@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Permite PC-ului să trimită atingeri, glisări și text către acest telefon când este gazdă.</string>
+    <string name="screen_share_channel_name">Partajarea ecranului</string>
+    <string name="screen_share_channel_description">Afișată cât timp telefonul poate fi controlat de la distanță</string>
+    <string name="screen_share_active">Partajarea ecranului este activă</string>
+</resources>

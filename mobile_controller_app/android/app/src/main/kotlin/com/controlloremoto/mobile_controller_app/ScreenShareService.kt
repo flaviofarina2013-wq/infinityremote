@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
@@ -94,7 +95,11 @@ class ScreenShareService : Service() {
     private var bitrateBps = 3_000_000
 
     @Volatile
-    private var frameRate = 30
+    private var frameRate = 60
+
+    @Volatile
+    private var lastOutputMs = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var csd: ByteArray? = null
@@ -143,10 +148,10 @@ class ScreenShareService : Service() {
         val builder: Notification.Builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Condivisione schermo",
+                getString(R.string.screen_share_channel_name),
                 NotificationManager.IMPORTANCE_LOW
             )
-            channel.description = "Notifica mostrata mentre il telefono è controllabile da remoto"
+            channel.description = getString(R.string.screen_share_channel_description)
             nm?.createNotificationChannel(channel)
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -160,7 +165,7 @@ class ScreenShareService : Service() {
         val notification = builder
             .setSmallIcon(applicationInfo.icon)
             .setContentTitle("InfinityRemote")
-            .setContentText("Condivisione schermo attiva")
+            .setContentText(getString(R.string.screen_share_active))
             .setOngoing(true)
             .setContentIntent(pending)
             .build()
@@ -237,25 +242,73 @@ class ScreenShareService : Service() {
         return Triple(w, h, density)
     }
 
+    private fun encoderFormat(
+        codec: MediaCodec, mime: String, w: Int, h: Int, tuned: Boolean
+    ): MediaFormat {
+        val format = MediaFormat.createVideoFormat(mime, w, h)
+        format.setInteger(
+            MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        )
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+        // Il PC chiede un keyframe quando gli serve: quelli periodici (erano
+        // ogni 2 s) erano solo picchi di banda, cioè piccoli scatti.
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 30)
+        // A schermo fermo bastano poche ripetizioni per rifinire la qualità.
+        format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+        // Schermi a 90/120 Hz: l'encoder riceve al massimo frameRate.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, frameRate.toFloat())
+        }
+        if (!tuned) return format
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            format.setInteger(MediaFormat.KEY_LATENCY, 1)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        }
+        val caps = codec.codecInfo.getCapabilitiesForType(mime)
+        val modes = caps.encoderCapabilities
+        val vbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+        if (modes != null && modes.isBitrateModeSupported(vbr)) {
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE, vbr)
+        }
+        val high = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+        if (caps.profileLevels.any { it.profile == high }) {
+            format.setInteger(MediaFormat.KEY_PROFILE, high)
+            format.setInteger(
+                MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41
+            )
+        }
+        return format
+    }
+
     private fun startEncoder(projection: MediaProjection): Boolean {
         val (w, h, density) = computeCaptureSize()
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
         var codec: MediaCodec? = null
         var surface: Surface? = null
         try {
-            codec = MediaCodec.createEncoderByType(mime)
-            val format = MediaFormat.createVideoFormat(mime, w, h)
-            format.setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-            )
-            format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            // Anche con schermo fermo il VirtualDisplay deve produrre frame:
-            // senza questo l'encoder emette solo un frame ogni 2 s (keyframe).
-            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33_333L)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            var failure: Exception? = null
+            // Profilo High e bassa latenza dove l'encoder li accetta (a parità
+            // di qualità usa ~15% di banda in meno), altrimenti il minimo.
+            for (tuned in listOf(true, false)) {
+                val candidate = MediaCodec.createEncoderByType(mime)
+                try {
+                    candidate.configure(
+                        encoderFormat(candidate, mime, w, h, tuned),
+                        null, null, MediaCodec.CONFIGURE_FLAG_ENCODE
+                    )
+                    codec = candidate
+                    break
+                } catch (e: Exception) {
+                    failure = e
+                    candidate.release()
+                }
+            }
+            if (codec == null) throw failure ?: IllegalStateException("encoder")
             surface = codec.createInputSurface()
             codec.start()
             val codecRef = codec
@@ -344,6 +397,7 @@ class ScreenShareService : Service() {
                     try {
                         val out = codec.getOutputBuffer(idx)
                         if (info.size > 0 && out != null) {
+                            lastOutputMs = SystemClock.uptimeMillis()
                             out.position(info.offset)
                             out.limit(info.offset + info.size)
                             val data = ByteArray(info.size)
@@ -404,6 +458,22 @@ class ScreenShareService : Service() {
             c.setParameters(params)
         } catch (_: Exception) {
         }
+        // A schermo fermo l'encoder non riceve immagini e il keyframe non
+        // uscirebbe mai: ricollegare la surface fa ridisegnare lo schermo.
+        val asked = SystemClock.uptimeMillis()
+        mainHandler.postDelayed({
+            val display = virtualDisplay
+            val surface = inputSurface
+            if (running && encoder === c && lastOutputMs < asked &&
+                display != null && surface != null
+            ) {
+                try {
+                    display.surface = null
+                    display.surface = surface
+                } catch (_: Exception) {
+                }
+            }
+        }, 120)
     }
 
     fun setBitrate(kbps: Int) {

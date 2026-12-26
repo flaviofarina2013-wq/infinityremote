@@ -7,11 +7,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../network/host_kcp_transport.dart';
+import '../network/peer_paths.dart';
 import '../network/udp_send_queue.dart';
 import '../network/udp_socket_tuning.dart';
+import '../l10n/l10n.dart';
 import '../protocol/rv_protocol.dart';
+import '../session/remote_tools.dart';
+import '../session/session_link.dart';
 import 'host_storage_service.dart';
 import 'phone_host_bridge.dart';
+import 'phone_tools.dart';
 
 enum PhoneHostState {
   offline,
@@ -24,7 +29,8 @@ enum PhoneHostState {
 }
 
 /// Tag build mostrato nei log dell'host telefono.
-const String kPhoneHostBuildTag = 'v2.0.0 (2026-12-15) host telefono H.264';
+const String kPhoneHostBuildTag =
+    'v2.4.0 (2026-12-26) host telefono H.264 cifrato';
 
 /// Telefono come dispositivo controllato: registrazione Rendez-Vous come host
 /// (devicePhoneHost), KCP con pacing/FEC, invio dei frame H.264 prodotti
@@ -62,9 +68,216 @@ class PhoneHostService extends ChangeNotifier {
   int? _activeSessionId;
   InternetAddress? _peerDirectIp;
   int? _peerDirectPort;
+  final PeerPaths _peerPaths = PeerPaths();
+
+  /// Vero se il datagramma viene dal peer; aggiorna l'indirizzo a cui
+  /// rispondere quando il nuovo è più diretto.
+  bool _acceptPeerAddress(Datagram dg) {
+    if (!_peerPaths.accepts(dg, _peerDirectIp, _peerDirectPort)) return false;
+    if (_peerDirectPort == null ||
+        PeerPaths.isBetter(dg.address, _peerDirectIp)) {
+      _peerDirectIp = dg.address;
+      _peerDirectPort = dg.port;
+    }
+    return true;
+  }
+
   bool _useRelay = false;
   HostKcpSession? _kcp;
   bool _sessionEstablished = false;
+
+  /// Canale cifrato della sessione.
+  SessionLink? _link;
+  SessionLink? get link => _link;
+
+  /// Chat e file; null con un controller che non li conosce.
+  RemoteTools? tools;
+  HostPermissions permissions = HostPermissions();
+
+  /// Chiede conferma: vero = connessione, falso = invio di file, null = nulla.
+  bool? pendingApproval;
+  Completer<bool>? _approval;
+  Timer? _approvalTimer;
+  bool _sessionAllowed = true;
+  bool _toolsAllowed = false;
+  DateTime? _toolsRefusedAt;
+
+  Future<void> _loadPermissions() async {
+    try {
+      final file = await HostStorageService.file('permessi_host.json');
+      if (await file.exists()) {
+        permissions = HostPermissions.fromJson(
+          jsonDecode(await file.readAsString()),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setPermissions(void Function(HostPermissions p) change) async {
+    change(permissions);
+    unawaited(_sendInfo());
+    notifyListeners();
+    try {
+      final file = await HostStorageService.file('permessi_host.json');
+      await file.writeAsString(jsonEncode(permissions.toJson()));
+    } catch (_) {}
+  }
+
+  void _openLink(PunchInitPacket punch) {
+    _sessionAllowed = !permissions.askEveryTime;
+    _toolsAllowed = false;
+    _toolsRefusedAt = null;
+    late final SessionLink link;
+    bool current() => !_disposed && _link == link && _kcp != null;
+    link = SessionLink(
+      isHost: true,
+      convId: punch.convId,
+      sessionId: punch.sessionId,
+      password: _password.trim(),
+      sendMain: (message) => current() && _kcp!.send(message),
+      sendDatagram: (datagram) {
+        if (current()) _sendKcpDatagram(datagram);
+      },
+      onSecure: () {
+        if (!current()) return;
+        addLog(
+          link.verified
+              ? 'Canale cifrato e verificato con la password.'
+              : 'Canale cifrato. Codice di sicurezza: ${link.safetyCode}',
+        );
+        final opened = tools = RemoteTools(
+          link: link,
+          files: const PhoneFiles(),
+          permissions: () => permissions,
+          authorizeFiles: ({String? offer}) async =>
+              permissions.files && await _trusted(),
+        );
+        opened.addListener(() {
+          if (tools == opened) notifyListeners();
+        });
+        if (_sessionAllowed) unawaited(_sendInfo());
+        notifyListeners();
+      },
+      onError: (reason) {
+        if (!current()) return;
+        addLog('Sessione chiusa: verifica della cifratura fallita ($reason).');
+        _closePeerSession(notifyRemote: true);
+      },
+    )..mainQueueDelayMs = () => _kcp?.standingDelayMs ?? 0;
+    _link = link;
+  }
+
+  Future<void> _sendInfo() async {
+    final current = tools;
+    if (current == null || !_sessionAllowed) return;
+    final name = await PhoneTools.deviceName();
+    if (_disposed || current != tools) return;
+    current.sendInfo(
+      RemoteInfo(
+        name: name,
+        os: 'Android',
+        version: '2.4.0',
+        permissions: HostPermissions(files: permissions.files, commands: false),
+      ),
+    );
+  }
+
+  Future<bool> _trusted() async {
+    // La password da sola non basta finché manca la conferma.
+    if (!_sessionAllowed) return false;
+    if (_link?.verified == true || _toolsAllowed) return true;
+    // Appena detto di no: la stessa domanda non torna subito.
+    final refused = _toolsRefusedAt;
+    if (refused != null && DateTime.now().difference(refused).inSeconds < 10) {
+      return false;
+    }
+    final session = _activeSessionId;
+    final first = _approval == null;
+    if (first) tools?.sendToolsWaiting(true);
+    final ok = await _ask(wholeSession: false);
+    if (session != _activeSessionId || _kcp == null) return false;
+    if (ok) _toolsAllowed = true;
+    if (first) {
+      if (!ok) _toolsRefusedAt = DateTime.now();
+      tools?.sendToolsWaiting(false);
+    }
+    return ok;
+  }
+
+  Future<bool> _ask({required bool wholeSession}) {
+    final waiting = _approval;
+    if (waiting != null) return waiting.future;
+    final approval = _approval = Completer<bool>();
+    pendingApproval = wholeSession;
+    _approvalTimer = Timer(
+      Duration(seconds: wholeSession ? 60 : 40),
+      () => answerApproval(false),
+    );
+    notifyListeners();
+    return approval.future;
+  }
+
+  void answerApproval(bool accepted) {
+    final approval = _approval;
+    _approval = null;
+    pendingApproval = null;
+    _approvalTimer?.cancel();
+    _approvalTimer = null;
+    approval?.complete(accepted);
+    notifyListeners();
+  }
+
+  Future<void> _askForSession() async {
+    if (_approval != null) return;
+    final session = _activeSessionId;
+    tools?.sendWaiting(true);
+    final ok = await _ask(wholeSession: true);
+    if (_disposed || session != _activeSessionId || _kcp == null) return;
+    if (!ok) {
+      addLog('Connessione rifiutata da questo telefono.');
+      _closePeerSession(notifyRemote: true);
+      return;
+    }
+    _sessionAllowed = true;
+    _toolsAllowed = true;
+    tools?.sendWaiting(false);
+    unawaited(_sendInfo());
+    _startStreaming();
+  }
+
+  void _closeTools() {
+    if (_approval != null) answerApproval(false);
+    tools?.dispose();
+    tools = null;
+    _link?.dispose();
+    _link = null;
+    _sessionAllowed = true;
+    _toolsAllowed = false;
+    _toolsRefusedAt = null;
+  }
+
+  /// Manda un messaggio dell'app, cifrato se il canale lo è.
+  bool _sendApp(
+    HostKcpSession kcp,
+    Uint8List message, {
+    bool keyframe = false,
+    bool fec = false,
+  }) {
+    final link = _link;
+    if (link == null || !link.secure) {
+      return kcp.send(message, keyframe: keyframe, fec: fec);
+    }
+    final sent = kcp.send(link.seal(message), keyframe: keyframe, fec: fec);
+    if (sent) link.sealedSent();
+    return sent;
+  }
+
+  void _startStreaming() {
+    if (!capturing || !_sessionEstablished || !_sessionAllowed) return;
+    unawaited(_bridge.setBitrate(targetBitrateKbps));
+    unawaited(_bridge.setStreaming(true));
+    _requestKeyframe(force: true);
+  }
 
   bool capturing = false;
   bool accessibilityEnabled = false;
@@ -136,6 +349,7 @@ class PhoneHostService extends ChangeNotifier {
     _deviceToken16 = cfg.deviceToken16;
     serverHost = cfg.serverHost;
     serverPort = cfg.serverPort;
+    await _loadPermissions();
     _eventSub ??= _bridge.events.listen(_onNativeEvent);
     addLog('Build $kPhoneHostBuildTag');
     capturing = await _bridge.isCapturing();
@@ -233,7 +447,9 @@ class PhoneHostService extends ChangeNotifier {
       if (addrs.isEmpty) throw Exception('nessun IPv4');
       resolved = addrs.first;
     } catch (e) {
-      statusError = 'Impossibile risolvere il server $serverHost.';
+      statusError = tr('Impossibile risolvere il server {server}.', {
+        'server': serverHost,
+      });
       state = PhoneHostState.offline;
       addLog(statusError!);
       notifyListeners();
@@ -277,7 +493,9 @@ class PhoneHostService extends ChangeNotifier {
       attempt++;
       _sendRegisterReq();
       try {
-        ok = await completer.future.timeout(const Duration(milliseconds: 900));
+        ok = await completer.future.timeout(
+          Duration(milliseconds: attempt == 1 ? 350 : 900),
+        );
         break;
       } on TimeoutException {
         addLog(
@@ -288,9 +506,11 @@ class PhoneHostService extends ChangeNotifier {
     _registerAckCompleter = null;
     if (!ok) {
       await _closeNetwork(keepLogs: true);
-      statusError =
-          'Server Rendez-Vous non raggiungibile su $serverHost:$serverPort. '
-          'Controlla che rendezvous_server sia avviato e il firewall UDP.';
+      // Un rifiuto esplicito del server ha già il suo messaggio.
+      statusError ??= tr(
+        'Server Rendez-Vous non raggiungibile su {server}. Controlla che rendezvous_server sia avviato e il firewall UDP.',
+        {'server': '$serverHost:$serverPort'},
+      );
       state = PhoneHostState.offline;
       addLog(statusError!);
       notifyListeners();
@@ -366,13 +586,18 @@ class PhoneHostService extends ChangeNotifier {
                 state == PhoneHostState.offline) {
               state = PhoneHostState.readyOnline;
             }
-            addLog('Host telefono registrato! ID: $formattedMyId | Pubblico: $myPublicEndpoint');
+            addLog(
+              'Host telefono registrato! ID: $formattedMyId | Pubblico: $myPublicEndpoint',
+            );
             notifyListeners();
             if (!(_registerAckCompleter?.isCompleted ?? true)) {
               _registerAckCompleter?.complete(true);
             }
           } else {
-            statusError = 'Registrazione rifiutata dal server (status=${ack.status}).';
+            statusError = tr(
+              'Registrazione rifiutata dal server (codice {code}).',
+              {'code': ack.status},
+            );
             addLog(statusError!);
             if (!(_registerAckCompleter?.isCompleted ?? true)) {
               _registerAckCompleter?.complete(false);
@@ -419,7 +644,9 @@ class PhoneHostService extends ChangeNotifier {
               _onSessionEstablished();
               notifyListeners();
             }
-            _kcp?.input(relayData.kcpFrame);
+            if (_link?.handleDatagram(relayData.kcpFrame) != true) {
+              _kcp?.input(relayData.kcpFrame);
+            }
           }
           break;
 
@@ -439,6 +666,7 @@ class PhoneHostService extends ChangeNotifier {
           break;
 
         case ConnectErrPacket _:
+        case PresenceAckPacket _:
         case DiscoverAckPacket _:
           break;
       }
@@ -448,27 +676,26 @@ class PhoneHostService extends ChangeNotifier {
     if (data.length >= HostKcpSession.headerSize && activeConvId != null) {
       final bd = ByteData.sublistView(data);
       final conv = bd.getUint32(0, Endian.little);
-      if (conv == activeConvId) {
-        _lastPeerKcpAt = DateTime.now();
+      if (conv == activeConvId ||
+          (_link != null && conv == SessionLink.bulkConv(activeConvId!))) {
         // Se il relay è attivo non si torna al diretto: il cambio continuo
         // tra i due canali faceva perdere pacchetti e riavviava lo stream.
-        if (!_useRelay) {
-          _peerDirectIp = dg.address;
-          _peerDirectPort = dg.port;
-          final isLan = _isPrivateIp(dg.address.address);
-          final targetState = isLan
-              ? PhoneHostState.connectedP2pLan
-              : PhoneHostState.connectedP2pWan;
-          if (state != targetState) {
-            state = targetState;
-            addLog(
-              'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN Hole-Punch"}) con ${dg.address.address}:${dg.port}',
-            );
-            _onSessionEstablished();
-            notifyListeners();
-          }
+        if (_useRelay) return;
+        if (!_acceptPeerAddress(dg)) return;
+        _lastPeerKcpAt = DateTime.now();
+        final isLan = _isPrivateIp(_peerDirectIp!.address);
+        final targetState = isLan
+            ? PhoneHostState.connectedP2pLan
+            : PhoneHostState.connectedP2pWan;
+        if (state != targetState) {
+          state = targetState;
+          addLog(
+            'Tunnel KCP P2P diretto (${isLan ? "LAN" : "WAN Hole-Punch"}) con ${dg.address.address}:${dg.port}',
+          );
+          _onSessionEstablished();
+          notifyListeners();
         }
-        _kcp?.input(data);
+        if (_link?.handleDatagram(data) != true) _kcp?.input(data);
       }
     }
   }
@@ -535,6 +762,7 @@ class PhoneHostService extends ChangeNotifier {
       fastResend: 2,
       noCwnd: true,
     );
+    _openLink(punch);
     _applySendBudget();
     _applyFec();
     _lastAckUna = null;
@@ -543,6 +771,12 @@ class PhoneHostService extends ChangeNotifier {
     _keyframeAllowanceBytes = 0;
     _keyframeBudgetUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
+    _peerPaths.announce(
+      punch.peerLanIp,
+      punch.peerLanPort,
+      punch.peerPublicIp,
+      punch.peerPublicPort,
+    );
     InternetAddress? peerLan;
     InternetAddress? peerWan;
     try {
@@ -558,16 +792,16 @@ class PhoneHostService extends ChangeNotifier {
 
     int attempts = 0;
     _punchTimer?.cancel();
-    _punchTimer = Timer.periodic(const Duration(milliseconds: 120), (timer) {
+    void punchTick(Timer? timer) {
       attempts++;
       if (_udpSocket == null ||
           activeConvId != punch.convId ||
           _activeSessionId != punch.sessionId) {
-        timer.cancel();
+        timer?.cancel();
         return;
       }
       if (isSessionConnected) {
-        timer.cancel();
+        timer?.cancel();
         return;
       }
       final probe = ByteData(HostKcpSession.headerSize);
@@ -581,12 +815,21 @@ class PhoneHostService extends ChangeNotifier {
       if (peerWan != null) {
         _sendQueue?.send(bytes, peerWan, punch.peerPublicPort);
       }
-      if (attempts >= 22) {
-        timer.cancel();
+      // Dopo 800 ms si chiede il relay, e di nuovo ogni 250 ms: un pacchetto
+      // perso lasciava la connessione ferma per sempre.
+      if (attempts >= 16 && (attempts - 16) % 5 == 0) {
+        if (attempts > 136) {
+          timer?.cancel();
+          addLog('Relay non disponibile: sessione annullata.');
+          _closePeerSession(notifyRemote: true);
+          return;
+        }
         if (myDeviceId != null &&
             remotePeerId != null &&
             _resolvedServerIp != null) {
-          addLog('NAT simmetrico: passaggio automatico a KCP Relay...');
+          if (attempts == 16) {
+            addLog('NAT simmetrico: passaggio automatico a KCP Relay...');
+          }
           final req = RvProtocol.encodeRelayOpenReq(
             sourceId: myDeviceId!,
             targetId: remotePeerId!,
@@ -596,7 +839,10 @@ class PhoneHostService extends ChangeNotifier {
           _sendQueue?.send(req, _resolvedServerIp!, serverPort);
         }
       }
-    });
+    }
+
+    punchTick(null);
+    _punchTimer = Timer.periodic(const Duration(milliseconds: 50), punchTick);
     notifyListeners();
   }
 
@@ -632,12 +878,16 @@ class PhoneHostService extends ChangeNotifier {
     if (kcp == null || !_peerSupportsFec) return;
     final now = DateTime.now();
     final dPkt = kcp.packetsSent - _lastPktCount;
-    final dRtx = kcp.packetsRetransmitted - _lastRtxCount;
+    final dRtx = kcp.lossResends - _lastRtxCount;
     _lastPktCount = kcp.packetsSent;
-    _lastRtxCount = kcp.packetsRetransmitted;
-    if (dRtx > 0) _lastLossAt = now;
+    _lastRtxCount = kcp.lossResends;
+    // Con un RTT breve rispedire costa pochi ms: la parità, che occupa sempre
+    // banda, serve solo se le perdite sono tante o la rete è lontana.
+    final worthIt =
+        dRtx > 0 && dPkt > 0 && (kcp.rttMs >= 25 || dRtx * 100 > dPkt * 4);
+    if (worthIt) _lastLossAt = now;
     var next = _fecGroup;
-    if (dRtx > 0 && dPkt > 0) {
+    if (worthIt) {
       next = dRtx * 100 > dPkt * 4 ? 4 : 8;
     } else if (now.difference(_lastLossAt).inSeconds >= 12) {
       next = 0;
@@ -678,12 +928,12 @@ class PhoneHostService extends ChangeNotifier {
     _sessionEstablished = true;
     sessionConnectedAt = DateTime.now();
     _lastPeerKcpAt = DateTime.now();
-    addLog('Sessione stabilita con ${RvProtocol.formatDeviceId(remotePeerId ?? 0)}: avvio video H.264');
+    addLog(
+      'Sessione stabilita con ${RvProtocol.formatDeviceId(remotePeerId ?? 0)}: avvio video H.264',
+    );
     _sendClockSync();
     if (capturing) {
-      unawaited(_bridge.setBitrate(targetBitrateKbps));
-      unawaited(_bridge.setStreaming(true));
-      _requestKeyframe(force: true);
+      _startStreaming();
     } else {
       addLog(
         'ATTENZIONE: condivisione schermo non attiva. Attiva "Condividi schermo" per inviare il video.',
@@ -695,7 +945,8 @@ class PhoneHostService extends ChangeNotifier {
   void _sendClockSync() {
     final kcp = _kcp;
     if (kcp == null) return;
-    kcp.send(
+    _sendApp(
+      kcp,
       RvProtocol.encodeClockSync(DateTime.now().millisecondsSinceEpoch),
     );
   }
@@ -737,8 +988,7 @@ class PhoneHostService extends ChangeNotifier {
   void _requestKeyframe({bool force = false}) {
     if (_kcp == null) return;
     final now = DateTime.now();
-    if (!force &&
-        now.difference(_lastKeyframeRequestAt).inMilliseconds < 250) {
+    if (!force && now.difference(_lastKeyframeRequestAt).inMilliseconds < 250) {
       return;
     }
     _lastKeyframeRequestAt = now;
@@ -749,13 +999,24 @@ class PhoneHostService extends ChangeNotifier {
   // Messaggi applicativi dal controller
   // ---------------------------------------------------------------------------
 
-  void _handleAppMessage(Uint8List msg) {
-    if (msg.isEmpty) return;
+  void _handleAppMessage(Uint8List raw) {
+    if (raw.isEmpty) return;
     _lastPeerKcpAt = DateTime.now();
+    final link = _link;
+    final msg = link == null ? raw : link.open(raw);
+    if (msg == null || msg.isEmpty) return;
+    if (link != null && !link.secure && permissions.encryptedOnly) {
+      addLog(
+        'Controller senza cifratura rifiutato (impostazione di sicurezza).',
+      );
+      _closePeerSession(notifyRemote: true);
+      return;
+    }
+    if (!_sessionAllowed) unawaited(_askForSession());
     final bd = ByteData.sublistView(msg);
     switch (msg[0]) {
       case RvProtocol.msgInputEvent:
-        if (msg.length < 11) return;
+        if (msg.length < 11 || !_sessionAllowed) return;
         if (!accessibilityEnabled) {
           final now = DateTime.now();
           if (now.difference(_lastInputBlockedLogAt).inSeconds >= 5) {
@@ -775,10 +1036,7 @@ class PhoneHostService extends ChangeNotifier {
         if (kind == RvProtocol.inputTextUtf8 && msg.length >= 13) {
           final len = bd.getUint16(11, Endian.big);
           if (13 + len <= msg.length) {
-            text = utf8.decode(
-              msg.sublist(13, 13 + len),
-              allowMalformed: true,
-            );
+            text = utf8.decode(msg.sublist(13, 13 + len), allowMalformed: true);
           }
         }
         unawaited(
@@ -823,7 +1081,7 @@ class PhoneHostService extends ChangeNotifier {
             break;
           case RvProtocol.ctrlSetTargetFps:
             if (value >= 5 && value <= 60) {
-              targetFps = value.clamp(10, 30);
+              targetFps = value.clamp(10, 60);
             }
             break;
           case RvProtocol.ctrlSetFecGroup:
@@ -845,7 +1103,7 @@ class PhoneHostService extends ChangeNotifier {
 
       case RvProtocol.msgClipboardSync:
         final text = RvProtocol.parseClipboardSync(msg);
-        if (text != null && text.isNotEmpty) {
+        if (text != null && text.isNotEmpty && _sessionAllowed) {
           unawaited(_bridge.setClipboard(text));
           addLog('Appunti ricevuti dal controller (${text.length} caratteri)');
         }
@@ -873,11 +1131,7 @@ class PhoneHostService extends ChangeNotifier {
                 : 'Condivisione schermo terminata.',
           );
         }
-        if (capturing && _sessionEstablished) {
-          unawaited(_bridge.setBitrate(targetBitrateKbps));
-          unawaited(_bridge.setStreaming(true));
-          _requestKeyframe(force: true);
-        }
+        _startStreaming();
         notifyListeners();
         break;
       case 'error':
@@ -890,7 +1144,7 @@ class PhoneHostService extends ChangeNotifier {
 
   void _handleVideoFrame(PhoneHostFrame frame) {
     final kcp = _kcp;
-    if (kcp == null || !_sessionEstablished) return;
+    if (kcp == null || !_sessionEstablished || !_sessionAllowed) return;
     _videoWidth = frame.width;
     _videoHeight = frame.height;
     final seq = _frameSeq++;
@@ -915,7 +1169,7 @@ class PhoneHostService extends ChangeNotifier {
       ptsUs: ptsUs,
       payload: frame.bytes,
     );
-    if (kcp.send(appMsg, keyframe: frame.keyframe, fec: true)) {
+    if (_sendApp(kcp, appMsg, keyframe: frame.keyframe, fec: true)) {
       if (frame.keyframe) {
         _dropUntilKeyframe = false;
         // Tolleranza keyframe nel QoS: senza, i P-frame subito dopo l'IDR
@@ -949,14 +1203,10 @@ class PhoneHostService extends ChangeNotifier {
   Future<bool> enableScreenCapture() async {
     try {
       final ok = await _bridge.requestCapture();
-      capturing = ok && await _bridge.isCapturing();
+      capturing = ok && await _waitCaptureStarted();
       if (capturing) {
         addLog('Condivisione schermo attiva.');
-        if (_sessionEstablished) {
-          unawaited(_bridge.setBitrate(targetBitrateKbps));
-          unawaited(_bridge.setStreaming(true));
-          _requestKeyframe(force: true);
-        }
+        _startStreaming();
       }
       notifyListeners();
       return capturing;
@@ -973,6 +1223,16 @@ class PhoneHostService extends ChangeNotifier {
       addLog('Cattura schermo non avviata: $e');
       return false;
     }
+  }
+
+  /// Il servizio di cattura parte poco dopo il consenso: controllando subito lo
+  /// stato risultava spento anche quando stava per trasmettere.
+  Future<bool> _waitCaptureStarted() async {
+    for (var i = 0; i < 40; i++) {
+      if (await _bridge.isCapturing()) return true;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return false;
   }
 
   Future<void> disableScreenCapture() async {
@@ -994,11 +1254,7 @@ class PhoneHostService extends ChangeNotifier {
       if (cap != capturing) {
         capturing = cap;
         changed = true;
-        if (capturing && _sessionEstablished) {
-          unawaited(_bridge.setBitrate(targetBitrateKbps));
-          unawaited(_bridge.setStreaming(true));
-          _requestKeyframe(force: true);
-        }
+        _startStreaming();
       }
       if (acc != accessibilityEnabled) {
         accessibilityEnabled = acc;
@@ -1015,7 +1271,8 @@ class PhoneHostService extends ChangeNotifier {
   void _closePeerSession({required bool notifyRemote}) {
     // Chiusura unica e idempotente: se non c'e' una sessione aperta non si
     // invia nulla, non si ferma nulla e non si tocca lo stato.
-    final hadSession = remotePeerId != null ||
+    final hadSession =
+        remotePeerId != null ||
         activeConvId != null ||
         _activeSessionId != null ||
         _kcp != null ||
@@ -1041,6 +1298,7 @@ class PhoneHostService extends ChangeNotifier {
       );
       _sendQueue?.send(disc, _resolvedServerIp!, serverPort);
     }
+    _closeTools();
     _kcp?.dispose();
     _kcp = null;
     _lastAckUna = null;
@@ -1082,6 +1340,7 @@ class PhoneHostService extends ChangeNotifier {
     _sendQueue = null;
     _udpSocket?.close();
     _udpSocket = null;
+    _closeTools();
     _kcp?.dispose();
     _kcp = null;
     myDeviceId = null;

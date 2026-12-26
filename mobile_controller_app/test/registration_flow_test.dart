@@ -8,6 +8,15 @@ import 'package:mobile_controller_app/services/controller_session_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('il controller parte a 4 Mbps per non saturare la rete', () {
+    final service = ControllerSessionService();
+    try {
+      expect(service.targetBitrateKbps, 4000);
+    } finally {
+      service.dispose();
+    }
+  });
+
   test(
     'la registrazione ritenta finché arriva RegisterAck',
     () async {

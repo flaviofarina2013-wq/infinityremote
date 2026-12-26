@@ -4,6 +4,8 @@
 #include <cstring>
 #include <vector>
 
+#include "monitors.h"
+
 namespace {
 
 constexpr int kMaxStreamWidth = 1920;
@@ -66,9 +68,18 @@ RemoteHostBridge::RemoteHostBridge(flutter::BinaryMessenger* messenger) {
                  result) {
         this->HandleMethodCall(call, std::move(result));
       });
+
+  input_thread_ = std::thread(&RemoteHostBridge::InputLoop, this);
 }
 
 RemoteHostBridge::~RemoteHostBridge() {
+  {
+    std::lock_guard<std::mutex> lock(input_queue_mutex_);
+    input_stop_ = true;
+  }
+  input_cv_.notify_all();
+  if (input_thread_.joinable()) input_thread_.join();
+  ReleaseAllInput();
   std::lock_guard<std::mutex> lock(capture_mutex_);
   ReleaseDxgi();
 }
@@ -307,11 +318,92 @@ bool RemoteHostBridge::CaptureGdiFrame(std::vector<uint8_t>& out_bgra,
   return true;
 }
 
+void RemoteHostBridge::InputLoop() {
+  for (;;) {
+    InputJob job;
+    {
+      std::unique_lock<std::mutex> lock(input_queue_mutex_);
+      input_cv_.wait(lock, [this] {
+        return input_stop_ || !input_queue_.empty();
+      });
+      if (input_stop_ && input_queue_.empty()) return;
+      job = std::move(input_queue_.front());
+      input_queue_.pop_front();
+    }
+    if (job.kind == -1) {
+      ReleaseAllInput();
+      continue;
+    }
+    std::lock_guard<std::mutex> lock(input_state_mutex_);
+    InjectInput(job.kind, job.x_norm, job.y_norm, job.code, job.modifiers,
+                job.text);
+  }
+}
+
+void RemoteHostBridge::SendKeyEvent(WORD vk, bool key_up) {
+  if (vk == 0) return;
+  INPUT in{};
+  in.type = INPUT_KEYBOARD;
+  in.ki.wVk = vk;
+  in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  in.ki.dwFlags = key_up ? KEYEVENTF_KEYUP : 0;
+  if (vk == VK_INSERT || vk == VK_DELETE || vk == VK_HOME || vk == VK_END ||
+      vk == VK_PRIOR || vk == VK_NEXT || vk == VK_LEFT || vk == VK_RIGHT ||
+      vk == VK_UP || vk == VK_DOWN || vk == VK_RCONTROL || vk == VK_RMENU ||
+      vk == VK_LWIN || vk == VK_RWIN || vk == VK_DIVIDE) {
+    in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  }
+  SendInput(1, &in, sizeof(INPUT));
+}
+
+void RemoteHostBridge::ReleaseAllInput() {
+  std::lock_guard<std::mutex> lock(input_state_mutex_);
+  for (WORD vk : keys_down_) {
+    SendKeyEvent(vk, true);
+  }
+  keys_down_.clear();
+  INPUT ups[5]{};
+  UINT count = 0;
+  auto add_mouse_up = [&](DWORD flag, DWORD data) {
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = flag;
+    in.mi.mouseData = data;
+    ups[count++] = in;
+  };
+  if (mouse_buttons_down_ & 1) add_mouse_up(MOUSEEVENTF_LEFTUP, 0);
+  if (mouse_buttons_down_ & 2) add_mouse_up(MOUSEEVENTF_RIGHTUP, 0);
+  if (mouse_buttons_down_ & 4) add_mouse_up(MOUSEEVENTF_MIDDLEUP, 0);
+  if (mouse_buttons_down_ & 8) add_mouse_up(MOUSEEVENTF_XUP, XBUTTON1);
+  if (mouse_buttons_down_ & 16) add_mouse_up(MOUSEEVENTF_XUP, XBUTTON2);
+  if (count > 0) SendInput(count, ups, sizeof(INPUT));
+  mouse_buttons_down_ = 0;
+}
+
+void RemoteHostBridge::MapPointer(int x_norm, int y_norm, LONG* x, LONG* y) {
+  const ULONGLONG now = GetTickCount64();
+  if (input_area_ms_ == 0 || now - input_area_ms_ > 500) {
+    input_area_ms_ = now;
+    MonitorEntry monitor;
+    if (FindMonitor(input_monitor_, &monitor)) input_area_ = monitor.rect;
+    input_desk_.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    input_desk_.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    input_desk_.right = input_desk_.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    input_desk_.bottom =
+        input_desk_.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  }
+  MapToVirtualDesk(input_area_, input_desk_, x_norm, y_norm, x, y);
+}
+
 void RemoteHostBridge::InjectInput(int kind, int x_norm, int y_norm, int code,
                                    int modifiers, const std::string& text) {
   (void)modifiers;
-  const int clamped_x = std::max(0, std::min(65535, x_norm));
-  const int clamped_y = std::max(0, std::min(65535, y_norm));
+  LONG clamped_x = 0;
+  LONG clamped_y = 0;
+  if (kind >= 1 && kind <= 3) {
+    MapPointer(std::max(0, std::min(65535, x_norm)),
+               std::max(0, std::min(65535, y_norm)), &clamped_x, &clamped_y);
+  }
 
   switch (kind) {
     case 1: {  // MouseMoveNorm
@@ -363,6 +455,19 @@ void RemoteHostBridge::InjectInput(int kind, int x_norm, int y_norm, int code,
           break;
       }
       SendInput(2, inputs, sizeof(INPUT));
+      unsigned bit = 0;
+      switch (code) {
+        case 2: bit = 2; break;
+        case 3: bit = 4; break;
+        case 4: bit = 8; break;
+        case 5: bit = 16; break;
+        default: bit = 1; break;
+      }
+      if (down) {
+        mouse_buttons_down_ |= bit;
+      } else {
+        mouse_buttons_down_ &= ~bit;
+      }
       break;
     }
     case 4: {  // MouseWheel (code = delta vertical, x_norm = delta horizontal se != 32768)
@@ -377,18 +482,16 @@ void RemoteHostBridge::InjectInput(int kind, int x_norm, int y_norm, int code,
     case 6: {  // KeyUp
       const bool key_up = (kind == 6);
       const WORD vk = static_cast<WORD>(code & 0xFFFF);
-      INPUT in{};
-      in.type = INPUT_KEYBOARD;
-      in.ki.wVk = vk;
-      in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-      in.ki.dwFlags = key_up ? KEYEVENTF_KEYUP : 0;
-      if (vk == VK_INSERT || vk == VK_DELETE || vk == VK_HOME || vk == VK_END ||
-          vk == VK_PRIOR || vk == VK_NEXT || vk == VK_LEFT || vk == VK_RIGHT ||
-          vk == VK_UP || vk == VK_DOWN || vk == VK_RCONTROL || vk == VK_RMENU ||
-          vk == VK_LWIN || vk == VK_RWIN || vk == VK_DIVIDE) {
-        in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+      if (!key_up &&
+          std::find(keys_down_.begin(), keys_down_.end(), vk) ==
+              keys_down_.end()) {
+        keys_down_.push_back(vk);
+      } else if (key_up) {
+        keys_down_.erase(
+            std::remove(keys_down_.begin(), keys_down_.end(), vk),
+            keys_down_.end());
       }
-      SendInput(1, &in, sizeof(INPUT));
+      SendKeyEvent(vk, key_up);
       break;
     }
     case 7: {  // TextUtf8
@@ -518,8 +621,50 @@ void RemoteHostBridge::HandleMethodCall(
         text = *s;
       }
     }
-    InjectInput(get_int("kind", 0), get_int("x", 0), get_int("y", 0),
-                get_int("code", 0), get_int("modifiers", 0), text);
+    InputJob job;
+    job.kind = get_int("kind", 0);
+    job.x_norm = get_int("x", 0);
+    job.y_norm = get_int("y", 0);
+    job.code = get_int("code", 0);
+    job.modifiers = get_int("modifiers", 0);
+    job.text = std::move(text);
+    {
+      std::lock_guard<std::mutex> lock(input_queue_mutex_);
+      if (input_queue_.size() >= 512) input_queue_.pop_front();
+      input_queue_.push_back(std::move(job));
+    }
+    input_cv_.notify_one();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setMonitor") {
+    std::wstring name;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments())) {
+      const auto it = args->find(flutter::EncodableValue("name"));
+      if (it != args->end()) {
+        if (const auto* s = std::get_if<std::string>(&it->second)) {
+          name.assign(s->begin(), s->end());  // solo ASCII: \\.\DISPLAYn
+        }
+      }
+    }
+    std::lock_guard<std::mutex> lock(input_state_mutex_);
+    input_monitor_ = name;
+    input_area_ms_ = 0;
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "releaseInput") {
+    InputJob job;
+    job.kind = -1;
+    {
+      std::lock_guard<std::mutex> lock(input_queue_mutex_);
+      input_queue_.clear();
+      input_queue_.push_back(std::move(job));
+    }
+    input_cv_.notify_one();
     result->Success(flutter::EncodableValue(true));
     return;
   }

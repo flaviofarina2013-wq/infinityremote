@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_controller_app/input/coordinate_mapper.dart';
+import 'package:mobile_controller_app/input/gamepad_mapper.dart';
 import 'package:mobile_controller_app/main.dart';
 import 'package:mobile_controller_app/network/kcp_transport.dart';
 import 'package:mobile_controller_app/protocol/rv_protocol.dart';
@@ -92,6 +93,26 @@ void main() {
       );
       expect(textEvt[0], RvProtocol.msgInputEvent);
       expect(textEvt[1], RvProtocol.inputTextUtf8);
+    });
+  });
+
+  group('GamepadMapper', () {
+    test('A/B sono click mouse, X/Y e Start sono tasti Windows', () {
+      expect(GamepadMapper.mouseButtonForButton(96), 1);
+      expect(GamepadMapper.mouseButtonForButton(97), 2);
+      expect(GamepadMapper.mouseButtonForButton(100), 0);
+      expect(GamepadMapper.virtualKeyForButton(99), 0x20);
+      expect(GamepadMapper.virtualKeyForButton(100), 0x1B);
+      expect(GamepadMapper.virtualKeyForButton(108), 0x0D);
+      expect(GamepadMapper.virtualKeyForButton(19), 0x26);
+      expect(GamepadMapper.virtualKeyForButton(999), 0);
+    });
+
+    test('zona morta della levetta', () {
+      expect(GamepadMapper.applyDeadZone(0.10), 0.0);
+      expect(GamepadMapper.applyDeadZone(-0.14), 0.0);
+      expect(GamepadMapper.applyDeadZone(0.8), 0.8);
+      expect(GamepadMapper.applyDeadZone(2.0), 1.0);
     });
   });
 

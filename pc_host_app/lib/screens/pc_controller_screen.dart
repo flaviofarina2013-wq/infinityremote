@@ -1,13 +1,31 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/material.dart';
+
+import '../l10n/l10n.dart';
+import '../native/system_tools.dart';
 import '../protocol/rv_protocol.dart';
+import '../services/host_ui_prefs.dart';
 import '../services/pc_controller_service.dart';
+import '../session/address_book.dart';
+import '../session/reconnect.dart';
+import '../session/remote_tools.dart';
+import '../session/saved_scripts.dart';
+import '../session/session_history.dart';
+import '../session/ui/companies_view.dart';
+import '../session/ui/history_view.dart';
+import '../session/ui/kit.dart';
+import '../session/ui/tool_views.dart';
 import '../ui/host_theme.dart';
+import '../ui/language_button.dart';
+import 'controller_tools_panel.dart';
 
 /// Opzioni di avvio da riga di comando, per aprire l'app direttamente in
 /// modalità controller: `pc_host_app.exe --control 123456789 [--server IP]
-/// [--port 21116] [--password PW] [--codec h264|h265|vp9|av1]`.
+/// [--port 21116] [--password PW] [--codec h264|h265|vp9|av1]
+/// [--view | --files]`. Senza `--password` vale quella della rubrica.
 class PcLaunchOptions {
   final int? controlId;
   final String? serverHost;
@@ -17,6 +35,7 @@ class PcLaunchOptions {
   final int? fps;
   final int? bitrateKbps;
   final bool noAudio;
+  final OpenMode mode;
 
   const PcLaunchOptions({
     this.controlId,
@@ -27,6 +46,7 @@ class PcLaunchOptions {
     this.fps,
     this.bitrateKbps,
     this.noAudio = false,
+    this.mode = OpenMode.control,
   });
 
   /// Stesse opzioni (server, codec...) senza connessione automatica: usata
@@ -49,6 +69,7 @@ class PcLaunchOptions {
     int? fps;
     int? bitrate;
     bool noAudio = false;
+    var mode = OpenMode.control;
     String? valueOf(String arg, String name) {
       if (arg == name) return null;
       if (arg.startsWith('$name=')) return arg.substring(name.length + 1);
@@ -109,6 +130,8 @@ class PcLaunchOptions {
       final b = nextValue('--bitrate');
       if (b != null) bitrate = int.tryParse(b);
       if (a == '--no-audio' || a == '--mute') noAudio = true;
+      if (a == '--view') mode = OpenMode.view;
+      if (a == '--files') mode = OpenMode.files;
     }
     return PcLaunchOptions(
       controlId: controlId,
@@ -119,6 +142,7 @@ class PcLaunchOptions {
       fps: fps,
       bitrateKbps: bitrate,
       noAudio: noAudio,
+      mode: mode,
     );
   }
 }
@@ -137,6 +161,8 @@ class PcControllerScreen extends StatefulWidget {
   State<PcControllerScreen> createState() => _PcControllerScreenState();
 }
 
+enum _Section { connect, companies, history }
+
 class _PcControllerScreenState extends State<PcControllerScreen> {
   late final PcControllerService _ctrl;
   final TextEditingController _serverIpCtrl = TextEditingController(
@@ -150,17 +176,88 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
   int _codec = RvProtocol.codecAuto;
   bool _obscurePassword = true;
   bool _bootstrapped = false;
+  late final AddressBook _book = AddressBook(
+    () async => HostUiPrefs.sibling('rubrica.json')!,
+    protect: SystemTools.protect,
+    unprotect: SystemTools.unprotect,
+  );
+  bool _rememberPassword = false;
+  final SessionHistory _history = SessionHistory(
+    () async => HostUiPrefs.sibling('registro.json')!,
+  );
+  final SavedScripts _scripts = SavedScripts(
+    () async => HostUiPrefs.sibling('comandi.json')!,
+  );
+  final Reconnector _reconnector = Reconnector();
+  late final AppLifecycleListener _focus;
+  late final BookContext _bookContext = BookContext(
+    book: _book,
+    history: _history,
+    presence: _ctrl.presence,
+    onOpen: (entry, mode) => unawaited(_openEntry(entry, mode)),
+    onNewWindow: (entry) => unawaited(_openWindow(entry)),
+    onShortcut: (entry) => unawaited(_makeShortcut(entry)),
+    onContact: (kind, value) => unawaited(_contact(kind, value)),
+  );
+  _Section _section = _Section.connect;
+  bool _sectionChosen = false;
+
+  /// Come rifare l'ultima connessione, se cade.
+  Future<void> Function()? _again;
+
+  /// Pannello aperto da solo per chiedere il codice di verifica.
+  bool _panelForCode = false;
+
+  /// Pannello degli strumenti aperto accanto al video, null = solo video.
+  ToolsTab? _panel;
+  static const double _panelWidth = 400;
+  bool _wasOpen = false;
+  bool _wasConnected = false;
+
+  /// Si apre il gestore dei file appena gli strumenti sono pronti.
+  bool _filesWhenReady = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = PcControllerService();
     _ctrl.addListener(_onStateChanged);
-    _bootstrap();
+    _ctrl.onToolsRequested = () =>
+        _showPanel(_panel == null ? _suggestedTab() : null);
+    _ctrl.onRemoteInfo = _rememberInfo;
+    _ctrl.onFilesDropped = _sendDropped;
+    _ctrl.watchedIds = () => [
+      for (final e in _book.entries)
+        if (e.server.isEmpty || e.server == _serverIpCtrl.text.trim()) e.id,
+    ];
+    _book.onRenamed = _history.renameCompany;
+    _reconnector.addListener(_onReconnect);
+    // Un'altra finestra può avere cambiato rubrica e registro.
+    _focus = AppLifecycleListener(
+      onResume: () {
+        unawaited(_book.refresh());
+        unawaited(_history.refresh());
+      },
+    );
+    final server = HostUiPrefs.loadServer();
+    if (server != null) {
+      _serverIpCtrl.text = server.host;
+      _serverPortCtrl.text = '${server.port}';
+    }
+    final loading = _book.load().then((_) {
+      if (!mounted || _sectionChosen || _book.entries.isEmpty) return;
+      if (widget.launch.controlId == null) {
+        setState(() => _section = _Section.companies);
+      }
+    });
+    unawaited(_history.load());
+    unawaited(_scripts.load());
+    _bootstrap(loading);
   }
 
-  Future<void> _bootstrap() async {
+  Future<void> _bootstrap(Future<void> loading) async {
     await _ctrl.initialize();
+    await loading;
     if (!mounted) return;
     final launch = widget.launch;
     if (launch.serverHost != null && launch.serverHost!.isNotEmpty) {
@@ -179,40 +276,281 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
     _ctrl.audioEnabled = !launch.noAudio;
     _bootstrapped = true;
     if (launch.controlId != null) {
-      _targetIdCtrl.text = RvProtocol.formatDeviceId(launch.controlId!);
-      _passwordCtrl.text = launch.password ?? '';
-      await _connect();
+      final entry = _book.find(launch.controlId!);
+      if (entry != null && launch.password == null) {
+        await _openEntry(entry, launch.mode);
+      } else {
+        _targetIdCtrl.text = RvProtocol.formatDeviceId(launch.controlId!);
+        _passwordCtrl.text = launch.password ?? '';
+        await _connect(mode: launch.mode);
+      }
     }
+    if (!mounted) return;
+    if (launch.serverHost != null || HostUiPrefs.loadServer() != null) {
+      _stayOnline();
+    }
+    setState(() {});
+  }
+
+  void _stayOnline() => _ctrl.stayOnline(
+    _serverIpCtrl.text.trim(),
+    int.tryParse(_serverPortCtrl.text.trim()) ?? 21116,
+  );
+
+  bool get _busy =>
+      _ctrl.isSessionConnected ||
+      _ctrl.isNegotiating ||
+      _ctrl.connectionState == PcControllerState.registering;
+
+  void _onReconnect() {
     if (mounted) setState(() {});
+  }
+
+  /// La sessione è finita: se nessuno l'ha chiusa si riprova da soli.
+  void _onDropped() {
+    _history.end();
+    final id = RvProtocol.parseDeviceId(_targetIdCtrl.text);
+    final again = _again;
+    if (id == null || again == null) return;
+    final reason = _ctrl.lastCloseReason;
+    final restart =
+        _ctrl.restartPending && (reason == 'remoto' || reason == 'timeout');
+    if (!restart && reason != 'timeout') return;
+    _reconnector.start(
+      id: id,
+      why: restart ? ReconnectReason.restart : ReconnectReason.dropped,
+      attempt: () async {
+        if (mounted && !_busy) await again();
+      },
+    );
+  }
+
+  void _stop() {
+    _reconnector.stop();
+    _ctrl.disconnectFromHost();
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final open = _ctrl.isSessionConnected;
+    final connected = open && _ctrl.hostAnswered;
+    if (connected && !_wasConnected) {
+      _reconnector.stop();
+      _rememberConnection();
+    }
+    if (!open && _wasOpen) {
+      _panel = null;
+      _panelForCode = false;
+      _filesWhenReady = false;
+      if (_wasConnected) {
+        _onDropped();
+      } else {
+        _reconnector.unanswered(_ctrl.lastCloseReason);
+      }
+    }
+    _wasOpen = open;
+    _wasConnected = connected;
+    // Password cambiata o versione vecchia: riprovare non serve.
+    if (_reconnector.active &&
+        const {2, 4, 5}.contains(_ctrl.lastErrorCode)) {
+      _reconnector.stop();
+    }
+    // Il video copre tutto: il codice si chiede nel pannello accanto.
+    final code = _ctrl.tools?.codeNeeded == true;
+    if (code && _panel == null) {
+      _panelForCode = true;
+      _showPanel(ToolsTab.actions);
+      unawaited(_ctrl.focusPanel());
+    } else if (!code && _panelForCode) {
+      _panelForCode = false;
+      _showPanel(null);
+    }
+    if (_filesWhenReady && _ctrl.tools?.remote != null) {
+      _filesWhenReady = false;
+      _showPanel(ToolsTab.files);
+    }
+    setState(() {});
   }
 
-  Future<void> _connect() async {
+  /// Il pannello si apre su quello che aspetta una risposta.
+  ToolsTab _suggestedTab() {
+    final tools = _ctrl.tools;
+    if (tools?.pendingOffer != null) return ToolsTab.files;
+    return (tools?.unread ?? 0) > 0 ? ToolsTab.chat : ToolsTab.actions;
+  }
+
+  void _showPanel(ToolsTab? tab) {
+    if (!mounted) return;
+    setState(() => _panel = tab);
+    if (tab != null) _ctrl.clearToolsAlert();
+    _ctrl.setDrawMode(tab == ToolsTab.draw);
+    // File e riga di comando hanno bisogno di tutta la finestra.
+    final width = switch (tab) {
+      null => 0,
+      ToolsTab.files || ToolsTab.terminal => -1,
+      _ => (_panelWidth * MediaQuery.devicePixelRatioOf(context)).round(),
+    };
+    unawaited(_ctrl.setPanelWidth(width));
+  }
+
+  void _rememberConnection() {
+    final id = _ctrl.targetHostId;
+    if (id == null) return;
+    final entry = _book.find(id) ?? BookEntry(id: id);
+    entry
+      ..lastConnected = DateTime.now()
+      ..codec = _codec;
+    if (_rememberPassword) entry.password = _passwordCtrl.text;
+    _book.put(entry);
+    _history.begin(entry);
+  }
+
+  void _rememberInfo(int id, RemoteInfo info) {
+    final entry = _book.find(id);
+    if (entry == null) return;
+    if (entry.name.isEmpty) entry.name = info.name;
+    entry.os = info.os;
+    if (info.macs.isNotEmpty) entry.macs = info.macs;
+    _book.put(entry);
+    _history.update(entry);
+  }
+
+  void _sendDropped(List<String> paths) {
+    final tools = _ctrl.tools;
+    if (tools == null) return;
+    tools.transfers.uploadPaths(paths, '');
+    _showPanel(ToolsTab.actions);
+  }
+
+  /// Un'altra sessione accanto a questa, in una finestra sua.
+  Future<void> _openWindow(
+    BookEntry entry, [
+    OpenMode mode = OpenMode.control,
+  ]) async {
+    // Prima si salva: la finestra nuova legge la password dalla rubrica.
+    await _book.save();
+    try {
+      await Process.start(Platform.resolvedExecutable, [
+        '--control',
+        '${entry.id}',
+        if (mode == OpenMode.view) '--view',
+        if (mode == OpenMode.files) '--files',
+      ], mode: ProcessStartMode.detached);
+    } catch (_) {
+      if (mounted) toast(context, tr('Finestra non aperta.'));
+    }
+  }
+
+  Future<void> _makeShortcut(BookEntry entry) async {
+    final path = await SystemTools.shortcut(
+      '${entry.label} - InfinityRemote',
+      '--control ${entry.id}',
+    );
+    if (!mounted) return;
+    toast(
+      context,
+      path == null
+          ? tr('Collegamento non creato.')
+          : tr('Collegamento creato sul desktop.'),
+    );
+  }
+
+  /// Telefono o posta: si apre il programma che Windows usa per quello.
+  Future<void> _contact(String kind, String value) async {
+    final clean = kind == 'tel'
+        ? value.replaceAll(RegExp(r'[^0-9+]'), '')
+        : value.trim();
+    final ok = kind == 'tel'
+        ? clean.length >= 3
+        : RegExp(r'^[\w.+\-]+@[\w\-]+(\.[\w\-]+)+$').hasMatch(clean);
+    if (ok) {
+      try {
+        await Process.run('rundll32.exe', [
+          'url.dll,FileProtocolHandler',
+          '$kind:$clean',
+        ]);
+        return;
+      } catch (_) {}
+    }
+    if (mounted) toast(context, tr('Contatto non valido.'));
+  }
+
+  Future<void> _saveReport(String text, String name) async {
+    String? path;
+    try {
+      final folder = PcControllerService.userFolder('Documents');
+      await folder.create(recursive: true);
+      final file = File('${folder.path}\\$name');
+      await file.writeAsBytes(utf8.encode(text), flush: true);
+      path = file.path;
+    } catch (_) {}
+    if (!mounted) return;
+    if (path == null) {
+      toast(context, tr('Rapporto non salvato. Se è aperto in Excel, chiudilo.'));
+      return;
+    }
+    toast(context, tr('Salvata in {path}', {'path': path}));
+    showInFolder(path);
+  }
+
+  Future<void> _openEntry(BookEntry entry, OpenMode mode) async {
+    if (_ctrl.isSessionConnected) return _openWindow(entry, mode);
+    if (_busy) return;
+    _targetIdCtrl.text = BookEntry.formatId(entry.id);
+    _passwordCtrl.text = entry.password;
+    _rememberPassword = entry.password.isNotEmpty;
+    if (entry.codec != RvProtocol.codecAuto) _codec = entry.codec;
+    setState(() {});
+    await _connect(mode: mode, entry: entry);
+  }
+
+  Future<void> _connect({
+    OpenMode mode = OpenMode.control,
+    BookEntry? entry,
+  }) async {
     if (!_bootstrapped) return;
     final hostId = RvProtocol.parseDeviceId(_targetIdCtrl.text);
     if (hostId == null) {
-      _ctrl.statusError =
-          'Inserisci un ID valido a 9 cifre (es. 123 456 789 o 123 456 789).';
+      _ctrl.statusError = tr(
+        'Inserisci un ID valido a 9 cifre (es. 123 456 789).',
+      );
       _ctrl.addLog(_ctrl.statusError!);
       return;
     }
-    final port = int.tryParse(_serverPortCtrl.text.trim()) ?? 21116;
-    await _ctrl.connectToHost(
+    var host = _serverIpCtrl.text.trim();
+    var port = int.tryParse(_serverPortCtrl.text.trim()) ?? 21116;
+    if (entry != null && entry.server.isNotEmpty) {
+      host = entry.server;
+      port = entry.port > 0 ? entry.port : 21116;
+    } else if (host.isNotEmpty) {
+      HostUiPrefs.saveServer(host, port);
+    }
+    _reconnector.stop();
+    _ctrl.setViewOnly(mode == OpenMode.view);
+    _filesWhenReady = mode == OpenMode.files;
+    final password = _passwordCtrl.text;
+    final codec = _codec;
+    Future<void> open() => _ctrl.connectToHost(
       hostId: hostId,
-      password: _passwordCtrl.text,
-      preferredCodec: _codec,
-      serverOverride: _serverIpCtrl.text.trim(),
+      password: password,
+      preferredCodec: codec,
+      serverOverride: host,
       portOverride: port,
     );
+    _again = open;
+    await open();
+    if (mounted && entry?.server.isNotEmpty != true) _stayOnline();
   }
 
   @override
   void dispose() {
+    _focus.dispose();
+    _reconnector.dispose();
     _ctrl.removeListener(_onStateChanged);
+    _history.dispose();
+    _scripts.dispose();
     _ctrl.dispose();
+    _book.dispose();
     _serverIpCtrl.dispose();
     _serverPortCtrl.dispose();
     _targetIdCtrl.dispose();
@@ -223,19 +561,23 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
   (String, Color, IconData) _badgeInfo(PcControllerState state) {
     switch (state) {
       case PcControllerState.offline:
-        return ('OFFLINE', HostColors.danger, Icons.cloud_off_rounded);
+        return (tr('OFFLINE'), HostColors.danger, Icons.cloud_off_rounded);
       case PcControllerState.registering:
-        return ('REGISTRAZIONE...', HostColors.warn, Icons.sync_rounded);
+        return (tr('REGISTRAZIONE...'), HostColors.warn, Icons.sync_rounded);
       case PcControllerState.readyOnline:
-        return ('ONLINE · PRONTO', HostColors.ok, Icons.check_circle_rounded);
+        return (
+          tr('ONLINE · PRONTO'),
+          HostColors.ok,
+          Icons.check_circle_rounded,
+        );
       case PcControllerState.connecting:
-        return ('CONNESSIONE...', HostColors.warn, Icons.sync_rounded);
+        return (tr('CONNESSIONE...'), HostColors.warn, Icons.sync_rounded);
       case PcControllerState.punching:
-        return ('APERTURA NAT...', HostColors.warn, Icons.bolt_rounded);
+        return (tr('APERTURA NAT...'), HostColors.warn, Icons.bolt_rounded);
       case PcControllerState.connectedP2pLan:
-        return ('P2P DIRETTO · LAN', HostColors.info, Icons.lan_rounded);
+        return (tr('P2P DIRETTO · LAN'), HostColors.info, Icons.lan_rounded);
       case PcControllerState.connectedP2pWan:
-        return ('P2P DIRETTO · WAN', HostColors.info, Icons.public_rounded);
+        return (tr('P2P DIRETTO · WAN'), HostColors.info, Icons.public_rounded);
       case PcControllerState.connectedRelay:
         return ('RELAY KCP', HostColors.warn, Icons.swap_horiz_rounded);
     }
@@ -244,11 +586,35 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
   @override
   Widget build(BuildContext context) {
     final (label, color, icon) = _badgeInfo(_ctrl.connectionState);
+    final panel = _ctrl.isSessionConnected ? _panel : null;
+    final wide = panel == ToolsTab.files || panel == ToolsTab.terminal;
     return Scaffold(
-      body: Column(
+      body: Stack(
         children: [
-          _buildTopBar(label, color, icon),
-          Expanded(child: _buildBody()),
+          Positioned.fill(
+            child: Column(
+              children: [
+                _buildTopBar(label, color, icon),
+                _buildSections(),
+                Expanded(child: _buildBody()),
+              ],
+            ),
+          ),
+          if (panel != null)
+            Positioned(
+              key: const ValueKey('strumenti'),
+              top: 0,
+              right: 0,
+              bottom: 0,
+              width: wide ? MediaQuery.sizeOf(context).width : _panelWidth,
+              child: ControllerToolsPanel(
+                controller: _ctrl,
+                scripts: _scripts,
+                initialTab: panel,
+                onTab: _showPanel,
+                onClose: () => _showPanel(null),
+              ),
+            ),
         ],
       ),
     );
@@ -298,10 +664,15 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
             ],
           ),
           const SizedBox(width: 18),
-          StatusPill(label: label, color: color, icon: icon),
-          const Spacer(),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: StatusPill(label: label, color: color, icon: icon),
+            ),
+          ),
+          const SizedBox(width: 12),
           if (_ctrl.isSessionConnected) ...[
-            const MicroLabel('Remoto'),
+            MicroLabel(tr('Remoto')),
             const SizedBox(width: 8),
             Text(
               _ctrl.formattedTargetId,
@@ -311,18 +682,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
                 color: HostColors.info,
               ),
             ),
-            const SizedBox(width: 8),
-            FilledButton.tonalIcon(
-              onPressed: _ctrl.disconnectFromHost,
-              style: FilledButton.styleFrom(
-                backgroundColor: HostColors.danger.withValues(alpha: 0.14),
-                foregroundColor: HostColors.danger,
-                minimumSize: const Size(0, 34),
-              ),
-              icon: const Icon(Icons.call_end_rounded, size: 16),
-              label: const Text('Chiudi'),
-            ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 12),
           ],
           if (widget.onSwitchToHost != null)
             OutlinedButton.icon(
@@ -335,17 +695,181 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
               icon: const Icon(Icons.swap_horiz_rounded, size: 16),
-              label: const Text(
-                'Fai controllare questo PC',
+              label: Text(
+                tr('Fai controllare questo PC'),
                 style: TextStyle(fontSize: 12),
               ),
             ),
+          const SizedBox(width: 6),
+          const LanguageButton(),
         ],
       ),
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildSections() {
+    Widget tab(_Section value, IconData icon, String label) {
+      final selected = value == _section;
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: TextButton.icon(
+          onPressed: () => setState(() {
+            _section = value;
+            _sectionChosen = true;
+          }),
+          style: TextButton.styleFrom(
+            foregroundColor: selected ? Ui.accent : Ui.muted,
+            backgroundColor: selected
+                ? Ui.accent.withValues(alpha: 0.12)
+                : Colors.transparent,
+            minimumSize: const Size(0, 38),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          icon: Icon(icon, size: 17),
+          label: Text(
+            label,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            tab(_Section.connect, Icons.arrow_outward_rounded, tr('Connetti')),
+            tab(_Section.companies, Icons.business_rounded, tr('Aziende')),
+            tab(
+              _Section.history,
+              Icons.history_rounded,
+              tr('Registro sessioni'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Quello che serve vedere da ogni sezione: tentativi, errori e nota
+  /// dell'ultima sessione.
+  Widget _buildNotices() {
+    final target = _book.find(
+      RvProtocol.parseDeviceId(_targetIdCtrl.text) ?? 0,
+    );
+    final connecting = _ctrl.isNegotiating && !_reconnector.active;
+    final error = _reconnector.active ? null : _ctrl.statusError;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ReconnectBanner(_reconnector, onStop: _ctrl.disconnectFromHost),
+        LastSessionCard(_history),
+        if (_section != _Section.connect && connecting)
+          _notice(
+            Ui.accent,
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            tr('Mi collego a {name}...', {
+              'name': target?.label ?? _targetIdCtrl.text,
+            }),
+            TextButton(onPressed: _stop, child: Text(tr('Annulla'))),
+          )
+        else if (error != null)
+          _notice(
+            HostColors.danger,
+            const Icon(
+              Icons.error_outline_rounded,
+              size: 17,
+              color: HostColors.danger,
+            ),
+            error,
+            null,
+          ),
+      ],
+    );
+  }
+
+  Widget _notice(Color color, Widget leading, String text, Widget? action) =>
+      Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+        constraints: const BoxConstraints(minHeight: 48),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: color.withValues(alpha: 0.5)),
+        ),
+        child: Row(
+          children: [
+            leading,
+            const SizedBox(width: 10),
+            Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
+            ?action,
+          ],
+        ),
+      );
+
+  Widget _buildBody() => switch (_section) {
+    _Section.connect => _buildConnect(),
+    _Section.companies => LayoutBuilder(
+      builder: (context, constraints) => constraints.maxWidth >= 760
+          ? Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildNotices(),
+                  Expanded(child: CompaniesPane(_bookContext)),
+                ],
+              ),
+            )
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildNotices(),
+                  HostPanel(child: CompaniesSection(_bookContext)),
+                ],
+              ),
+            ),
+    ),
+    _Section.history => Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildNotices(),
+          Expanded(
+            child: Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: HostColors.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: HostColors.line),
+              ),
+              child: HistoryView(
+                history: _history,
+                book: _book,
+                onExport: _saveReport,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  };
+
+  Widget _buildConnect() {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 1080;
@@ -356,6 +880,8 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _buildLeftColumn(),
+                const SizedBox(height: 14),
+                _buildTelemetryPanel(),
                 const SizedBox(height: 14),
                 SizedBox(height: 320, child: _buildLogsPanel()),
               ],
@@ -394,6 +920,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _buildNotices(),
         _buildConnectPanel(),
         const SizedBox(height: 14),
         _buildServerPanel(),
@@ -403,25 +930,26 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
 
   Widget _buildConnectPanel() {
     final connected = _ctrl.isSessionConnected;
+    final negotiating = _ctrl.isNegotiating;
+    final registering = _ctrl.connectionState == PcControllerState.registering;
+    // Durante l'aggancio lo stesso tasto annulla il tentativo.
+    final stopAction = connected || negotiating;
     return HostPanel(
-      title: 'Controlla un altro PC o un telefono',
+      title: tr('Controlla un altro PC o un telefono'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           TextField(
             controller: _targetIdCtrl,
             keyboardType: TextInputType.number,
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'[0-9 ]')),
-              LengthLimitingTextInputFormatter(11),
-            ],
+            inputFormatters: [DeviceIdFormatter()],
             style: HostType.mono.copyWith(
               fontSize: 22,
               fontWeight: FontWeight.w700,
               letterSpacing: 2.5,
             ),
-            decoration: const InputDecoration(
-              labelText: 'ID dispositivo remoto (9 cifre)',
+            decoration: InputDecoration(
+              labelText: tr('ID dispositivo remoto (9 cifre)'),
               hintText: '000 000 000',
               prefixIcon: Icon(Icons.tag_rounded, size: 18),
             ),
@@ -432,10 +960,13 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
             controller: _passwordCtrl,
             obscureText: _obscurePassword,
             decoration: InputDecoration(
-              labelText: 'Password (opzionale)',
+              labelText: tr('Password (opzionale)'),
               prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18),
               suffixIcon: IconButton(
                 iconSize: 18,
+                tooltip: _obscurePassword
+                    ? tr('Mostra password')
+                    : tr('Nascondi password'),
                 icon: Icon(
                   _obscurePassword
                       ? Icons.visibility_rounded
@@ -447,7 +978,27 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
             ),
             onSubmitted: (_) => _connect(),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Checkbox(
+                value: _rememberPassword,
+                visualDensity: VisualDensity.compact,
+                onChanged: (v) =>
+                    setState(() => _rememberPassword = v ?? false),
+              ),
+              Expanded(
+                child: Text(
+                  tr('Ricorda la password nella rubrica'),
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: HostColors.muted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
               const MicroLabel('Codec'),
@@ -458,11 +1009,26 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
                   child: SegmentedButton<int>(
                     showSelectedIcon: false,
                     segments: const [
-                      ButtonSegment(value: RvProtocol.codecAuto, label: Text('Auto')),
-                      ButtonSegment(value: RvProtocol.codecH264, label: Text('H.264')),
-                      ButtonSegment(value: RvProtocol.codecH265, label: Text('H.265')),
-                      ButtonSegment(value: RvProtocol.codecVp9, label: Text('VP9')),
-                      ButtonSegment(value: RvProtocol.codecAv1, label: Text('AV1')),
+                      ButtonSegment(
+                        value: RvProtocol.codecAuto,
+                        label: Text('Auto'),
+                      ),
+                      ButtonSegment(
+                        value: RvProtocol.codecH264,
+                        label: Text('H.264'),
+                      ),
+                      ButtonSegment(
+                        value: RvProtocol.codecH265,
+                        label: Text('H.265'),
+                      ),
+                      ButtonSegment(
+                        value: RvProtocol.codecVp9,
+                        label: Text('VP9'),
+                      ),
+                      ButtonSegment(
+                        value: RvProtocol.codecAv1,
+                        label: Text('AV1'),
+                      ),
                     ],
                     selected: {_codec},
                     onSelectionChanged: (sel) {
@@ -473,15 +1039,42 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            initialValue: _ctrl.videoQuality,
+            decoration: InputDecoration(labelText: tr('Qualità video')),
+            items: [
+              DropdownMenuItem(
+                value: 0,
+                child: Text(tr('Adattiva')),
+              ),
+              DropdownMenuItem(value: 1080, child: Text(tr('1080p fissa'))),
+              DropdownMenuItem(value: 720, child: Text('720p')),
+              DropdownMenuItem(value: 480, child: Text('480p')),
+              DropdownMenuItem(
+                value: 360,
+                child: Text(tr('360p · rete lenta, senza audio')),
+              ),
+            ],
+            onChanged: (value) {
+              if (value != null) _ctrl.setVideoQuality(value);
+            },
+          ),
           const SizedBox(height: 16),
           Row(
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: connected ? _ctrl.disconnectFromHost : _connect,
-                  style: connected
+                  onPressed: registering
+                      ? null
+                      : stopAction
+                      ? _stop
+                      : _connect,
+                  style: stopAction
                       ? FilledButton.styleFrom(
-                          backgroundColor: HostColors.danger.withValues(alpha: 0.14),
+                          backgroundColor: HostColors.danger.withValues(
+                            alpha: 0.14,
+                          ),
                           foregroundColor: HostColors.danger,
                           side: BorderSide(
                             color: HostColors.danger.withValues(alpha: 0.5),
@@ -489,48 +1082,32 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
                         )
                       : null,
                   icon: Icon(
-                    connected ? Icons.call_end_rounded : Icons.arrow_outward_rounded,
+                    connected
+                        ? Icons.call_end_rounded
+                        : negotiating
+                        ? Icons.close_rounded
+                        : Icons.arrow_outward_rounded,
                     size: 17,
                   ),
-                  label: Text(connected ? 'DISCONNETTI' : 'CONNETTI'),
+                  label: Text(
+                    connected
+                        ? tr('DISCONNETTI')
+                        : negotiating
+                        ? tr('ANNULLA')
+                        : registering
+                        ? tr('CONNESSIONE...')
+                        : tr('CONNETTI'),
+                  ),
                 ),
               ),
             ],
           ),
-          if (_ctrl.statusError != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: HostColors.danger.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: HostColors.danger.withValues(alpha: 0.5),
-                ),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.error_outline_rounded,
-                    size: 17,
-                    color: HostColors.danger,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _ctrl.statusError!,
-                      style: const TextStyle(fontSize: 12.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
           if (connected) ...[
             const SizedBox(height: 12),
-            const Text(
-              'Finestra video attiva. Premi Ctrl+Alt+Q per chiudere la sessione '
-              'e tornare a questa schermata.',
+            Text(
+              tr(
+                'Finestra video attiva. Premi Ctrl+Alt+Q per chiudere la sessione e tornare a questa schermata.',
+              ),
               style: TextStyle(fontSize: 11.5, color: HostColors.muted),
             ),
           ],
@@ -541,7 +1118,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
 
   Widget _buildServerPanel() {
     return HostPanel(
-      title: 'Server rendez-vous e identità controller',
+      title: tr('Server rendez-vous e identità'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -551,8 +1128,8 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
                 flex: 3,
                 child: TextField(
                   controller: _serverIpCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'IP o dominio del server',
+                  decoration: InputDecoration(
+                    labelText: tr('IP o dominio del server'),
                   ),
                 ),
               ),
@@ -562,7 +1139,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
                 child: TextField(
                   controller: _serverPortCtrl,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Porta'),
+                  decoration: InputDecoration(labelText: tr('Porta')),
                 ),
               ),
             ],
@@ -570,7 +1147,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
           const SizedBox(height: 12),
           Row(
             children: [
-              const SizedBox(width: 92, child: MicroLabel('ID controller')),
+              SizedBox(width: 92, child: MicroLabel(tr('ID controller'))),
               Expanded(
                 child: Text(
                   _ctrl.formattedMyId,
@@ -598,7 +1175,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
           const SizedBox(height: 8),
           Row(
             children: [
-              const SizedBox(width: 92, child: MicroLabel('Pubblico')),
+              SizedBox(width: 92, child: MicroLabel(tr('Pubblico'))),
               Expanded(
                 child: Text(
                   _ctrl.myPublicEndpoint,
@@ -608,10 +1185,10 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          const Text(
-            'Il PC usa lo stesso protocollo del telefono: H.264 hardware, KCP '
-            'con FEC, relay automatico se il P2P non parte. Il controller si '
-            'registra da solo quando premi CONNETTI.',
+          Text(
+            tr(
+              'Il collegamento è diretto quando possibile; altrimenti passa dal server.',
+            ),
             style: TextStyle(fontSize: 11.5, color: HostColors.muted),
           ),
         ],
@@ -621,18 +1198,18 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
 
   Widget _buildTelemetryPanel() {
     return HostPanel(
-      title: 'Prestazioni live',
+      title: tr('Prestazioni live'),
       child: Wrap(
         spacing: 18,
         runSpacing: 16,
         children: [
           MetricTile(
-            label: 'FPS decodificati',
+            label: tr('FPS decodificati'),
             value: _ctrl.liveFps.toStringAsFixed(1),
             color: HostColors.accent,
           ),
           MetricTile(
-            label: 'FPS ricevuti',
+            label: tr('FPS ricevuti'),
             value: _ctrl.liveRxFps.toStringAsFixed(1),
           ),
           MetricTile(
@@ -641,13 +1218,13 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
           ),
           MetricTile(label: 'RTT', value: '${_ctrl.liveRttMs} ms'),
           MetricTile(
-            label: 'Latenza',
+            label: tr('Latenza'),
             value: _ctrl.liveLatencyMs > 0
                 ? '${_ctrl.liveLatencyMs.round()} ms'
                 : '-',
           ),
           MetricTile(
-            label: 'Frame persi',
+            label: tr('Frame persi'),
             value: '${_ctrl.droppedFps.toStringAsFixed(0)}/s',
             color: _ctrl.droppedFps > 0 ? HostColors.warn : null,
           ),
@@ -660,12 +1237,12 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
           MetricTile(
             label: 'Audio',
             value: _ctrl.audioActive
-                ? 'attivo'
+                ? tr('attivo')
                 : _ctrl.remoteOnSamePc && _ctrl.isSessionConnected
-                ? 'muto (stesso PC)'
+                ? tr('muto (stesso PC)')
                 : _ctrl.audioEnabled
                 ? '-'
-                : 'muto',
+                : tr('muto'),
           ),
         ],
       ),
@@ -674,7 +1251,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
 
   Widget _buildLogsPanel() {
     return HostPanel(
-      title: 'Registro eventi',
+      title: tr('Registro eventi'),
       action: TextButton.icon(
         onPressed: _ctrl.logs.isEmpty ? null : _ctrl.clearLogs,
         style: TextButton.styleFrom(
@@ -682,7 +1259,7 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         icon: const Icon(Icons.delete_sweep_rounded, size: 15),
-        label: const Text('Pulisci', style: TextStyle(fontSize: 12)),
+        label: Text(tr('Pulisci'), style: TextStyle(fontSize: 12)),
       ),
       child: Expanded(
         child: Container(
@@ -693,9 +1270,9 @@ class _PcControllerScreenState extends State<PcControllerScreen> {
             border: Border.all(color: HostColors.line),
           ),
           child: _ctrl.logs.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text(
-                    'Nessun evento.',
+                    tr('Nessun evento.'),
                     style: TextStyle(fontSize: 12, color: HostColors.muted),
                   ),
                 )

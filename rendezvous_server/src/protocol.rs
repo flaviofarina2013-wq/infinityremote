@@ -47,6 +47,9 @@ pub enum ConnectErrCode {
     UnauthorizedSource = 3,
     SelfConnect = 4,
     UpdateRequired = 5,
+    /// Sessione gia' attiva su uno dei due dispositivi: preservata, il nuovo
+    /// richiedente riceve un rifiuto esplicito senza revocare quella valida.
+    Busy = 6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,11 +68,12 @@ pub enum Packet<'a> {
         lan_addr: SocketAddrV4,
         pass_hash: [u8; 32],
     },
-    /// 0x02: [assigned_id:4][pub_ip:4][pub_port:2][status:1] (11 bytes payload)
+    /// 0x02: [assigned_id:4][pub_ip:4][pub_port:2][status:1][instance_id:8] (11 bytes payload + optional instance_id)
     RegisterAck {
         assigned_id: u32,
         public_addr: SocketAddrV4,
         status: u8,
+        instance_id: u64,
     },
     /// 0x03: [device_id:4][timestamp_ms:8] (12 bytes payload)
     HeartbeatPing { device_id: u32, timestamp_ms: u64 },
@@ -78,14 +82,15 @@ pub enum Packet<'a> {
         timestamp_ms: u64,
         online_peers: u32,
     },
-    /// 0x05: [source_id:4][target_id:4][token:16][pass_hash:32] (56 bytes payload)
+    /// 0x05: [source_id:4][target_id:4][token:16][pass_hash:32][attempt_id:4] (56 bytes payload + optional attempt_id)
     ConnectReq {
         source_id: u32,
         target_id: u32,
         token: [u8; 16],
         pass_hash: [u8; 32],
+        attempt_id: u32,
     },
-    /// 0x06 v2: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][session_id:4][role:1] (25 bytes payload)
+    /// 0x06 v2: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][session_id:4][role:1][attempt_id:4] (25 bytes payload + optional attempt_id)
     /// 0x06 v1: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][role:1] (21 bytes payload, session_id = 0)
     PunchInit {
         peer_id: u32,
@@ -94,11 +99,14 @@ pub enum Packet<'a> {
         conv_id: u32,
         session_id: u32,
         role: PunchRole,
+        attempt_id: u32,
     },
-    /// 0x07: [target_id:4][err_code:1] (5 bytes payload)
+    /// 0x07 v2: [target_id:4][err_code:1][attempt_id:4] (9 bytes payload)
+    /// 0x07 v1: [target_id:4][err_code:1] (5 bytes payload, attempt_id = 0)
     ConnectErr {
         target_id: u32,
         err_code: ConnectErrCode,
+        attempt_id: u32,
     },
     /// 0x08 v2: [source_id:4][target_id:4][conv_id:4][session_id:4] (16 bytes payload)
     /// 0x08 v1: [source_id:4][target_id:4][conv_id:4] (12 bytes payload, session_id = 0)
@@ -135,7 +143,20 @@ pub enum Packet<'a> {
     DiscoverReq,
     /// 0x13: [server_port:2] (2 bytes payload)
     DiscoverAck { server_port: u16 },
+    /// 0x14: [source_id:4][token:16][count:1][device_id:4]*count (21+ bytes payload)
+    /// Chi è acceso, per la rubrica. Solo per un dispositivo registrato.
+    PresenceReq {
+        source_id: u32,
+        token: [u8; 16],
+        ids: Vec<u32>,
+    },
+    /// 0x15: [count:1]([device_id:4][state:1])*count, state 0 = spento,
+    /// 1 = acceso, 2 = in una sessione
+    PresenceAck { states: Vec<(u32, u8)> },
 }
+
+/// Dispositivi al massimo in una sola domanda di presenza.
+pub const MAX_PRESENCE_IDS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -233,10 +254,16 @@ pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolEr
             let assigned_id = read_u32(payload, 0);
             let public_addr = read_sockv4(payload, 4);
             let status = payload[10];
+            let instance_id = if payload.len() >= 19 {
+                read_u64(payload, 11)
+            } else {
+                0
+            };
             Packet::RegisterAck {
                 assigned_id,
                 public_addr,
                 status,
+                instance_id,
             }
         }
         0x03 => {
@@ -267,11 +294,17 @@ pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolEr
             token.copy_from_slice(&payload[8..24]);
             let mut pass_hash = [0u8; 32];
             pass_hash.copy_from_slice(&payload[24..56]);
+            let attempt_id = if payload.len() >= 60 {
+                read_u32(payload, 56)
+            } else {
+                0
+            };
             Packet::ConnectReq {
                 source_id,
                 target_id,
                 token,
                 pass_hash,
+                attempt_id,
             }
         }
         0x06 => {
@@ -293,6 +326,11 @@ pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolEr
                 2 => PunchRole::Client,
                 _ => return Err(ProtocolError::InvalidPayload),
             };
+            let attempt_id = if !legacy && payload.len() >= 29 {
+                read_u32(payload, 25)
+            } else {
+                0
+            };
             Packet::PunchInit {
                 peer_id,
                 peer_public,
@@ -300,6 +338,7 @@ pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolEr
                 conv_id,
                 session_id,
                 role,
+                attempt_id,
             }
         }
         0x07 => {
@@ -313,11 +352,18 @@ pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolEr
                 3 => ConnectErrCode::UnauthorizedSource,
                 4 => ConnectErrCode::SelfConnect,
                 5 => ConnectErrCode::UpdateRequired,
+                6 => ConnectErrCode::Busy,
                 _ => return Err(ProtocolError::InvalidPayload),
+            };
+            let attempt_id = if !legacy && payload.len() >= 9 {
+                read_u32(payload, 5)
+            } else {
+                0
             };
             Packet::ConnectErr {
                 target_id,
                 err_code,
+                attempt_id,
             }
         }
         0x08 => {
@@ -384,6 +430,30 @@ pub fn parse_packet_versioned(buf: &[u8]) -> Result<(Packet<'_>, u8), ProtocolEr
                 server_port: read_u16(payload, 0),
             }
         }
+        0x14 => {
+            let count = *payload.get(20).ok_or(ProtocolError::InvalidPayload)? as usize;
+            if count == 0 || count > MAX_PRESENCE_IDS || payload.len() < 21 + count * 4 {
+                return Err(ProtocolError::InvalidPayload);
+            }
+            let mut token = [0u8; 16];
+            token.copy_from_slice(&payload[4..20]);
+            Packet::PresenceReq {
+                source_id: read_u32(payload, 0),
+                token,
+                ids: (0..count).map(|i| read_u32(payload, 21 + i * 4)).collect(),
+            }
+        }
+        0x15 => {
+            let count = *payload.first().ok_or(ProtocolError::InvalidPayload)? as usize;
+            if payload.len() < 1 + count * 5 {
+                return Err(ProtocolError::InvalidPayload);
+            }
+            Packet::PresenceAck {
+                states: (0..count)
+                    .map(|i| (read_u32(payload, 1 + i * 5), payload[5 + i * 5]))
+                    .collect(),
+            }
+        }
         other => return Err(ProtocolError::UnknownOpcode(other)),
     };
     Ok((packet, version))
@@ -433,11 +503,13 @@ pub fn encode_packet_version(pkt: &Packet<'_>, version: u8, out: &mut Vec<u8>) {
             assigned_id,
             public_addr,
             status,
+            instance_id,
         } => {
             out.push(0x02);
             out.extend_from_slice(&assigned_id.to_be_bytes());
             write_sockv4(out, *public_addr);
             out.push(*status);
+            out.extend_from_slice(&instance_id.to_be_bytes());
         }
         Packet::HeartbeatPing {
             device_id,
@@ -460,12 +532,14 @@ pub fn encode_packet_version(pkt: &Packet<'_>, version: u8, out: &mut Vec<u8>) {
             target_id,
             token,
             pass_hash,
+            attempt_id,
         } => {
             out.push(0x05);
             out.extend_from_slice(&source_id.to_be_bytes());
             out.extend_from_slice(&target_id.to_be_bytes());
             out.extend_from_slice(token);
             out.extend_from_slice(pass_hash);
+            out.extend_from_slice(&attempt_id.to_be_bytes());
         }
         Packet::PunchInit {
             peer_id,
@@ -474,6 +548,7 @@ pub fn encode_packet_version(pkt: &Packet<'_>, version: u8, out: &mut Vec<u8>) {
             conv_id,
             session_id,
             role,
+            attempt_id,
         } => {
             out.push(0x06);
             out.extend_from_slice(&peer_id.to_be_bytes());
@@ -484,14 +559,21 @@ pub fn encode_packet_version(pkt: &Packet<'_>, version: u8, out: &mut Vec<u8>) {
                 out.extend_from_slice(&session_id.to_be_bytes());
             }
             out.push(*role as u8);
+            if !legacy {
+                out.extend_from_slice(&attempt_id.to_be_bytes());
+            }
         }
         Packet::ConnectErr {
             target_id,
             err_code,
+            attempt_id,
         } => {
             out.push(0x07);
             out.extend_from_slice(&target_id.to_be_bytes());
             out.push(*err_code as u8);
+            if !legacy {
+                out.extend_from_slice(&attempt_id.to_be_bytes());
+            }
         }
         Packet::RelayOpenReq {
             source_id,
@@ -554,6 +636,27 @@ pub fn encode_packet_version(pkt: &Packet<'_>, version: u8, out: &mut Vec<u8>) {
             out.push(0x13);
             out.extend_from_slice(&server_port.to_be_bytes());
         }
+        Packet::PresenceReq {
+            source_id,
+            token,
+            ids,
+        } => {
+            out.push(0x14);
+            out.extend_from_slice(&source_id.to_be_bytes());
+            out.extend_from_slice(token);
+            out.push(ids.len() as u8);
+            for id in ids {
+                out.extend_from_slice(&id.to_be_bytes());
+            }
+        }
+        Packet::PresenceAck { states } => {
+            out.push(0x15);
+            out.push(states.len() as u8);
+            for (id, state) in states {
+                out.extend_from_slice(&id.to_be_bytes());
+                out.push(*state);
+            }
+        }
     }
 }
 
@@ -570,6 +673,38 @@ mod tests {
     }
 
     #[test]
+    fn test_presence_roundtrip_and_limits() {
+        let mut out = Vec::new();
+        let req = Packet::PresenceReq {
+            source_id: 123_456_789,
+            token: [7; 16],
+            ids: vec![111_111_111, 222_222_222],
+        };
+        encode_packet(&req, &mut out);
+        assert_eq!(out.len(), HEADER_LEN + 21 + 8);
+        assert_eq!(parse_packet(&out).unwrap(), req);
+        // Più dispositivi dichiarati di quanti ce ne siano davvero.
+        out[HEADER_LEN + 20] = 3;
+        assert_eq!(parse_packet(&out), Err(ProtocolError::InvalidPayload));
+        out[HEADER_LEN + 20] = 0;
+        assert_eq!(parse_packet(&out), Err(ProtocolError::InvalidPayload));
+
+        let ack = Packet::PresenceAck {
+            states: vec![(111_111_111, 1), (222_222_222, 2)],
+        };
+        encode_packet(&ack, &mut out);
+        assert_eq!(parse_packet(&out).unwrap(), ack);
+
+        let many = Packet::PresenceReq {
+            source_id: 1,
+            token: [7; 16],
+            ids: vec![1; MAX_PRESENCE_IDS + 1],
+        };
+        encode_packet(&many, &mut out);
+        assert_eq!(parse_packet(&out), Err(ProtocolError::InvalidPayload));
+    }
+
+    #[test]
     fn test_v2_roundtrip_with_session_id() {
         let punch = Packet::PunchInit {
             peer_id: 0x0001_0203,
@@ -578,11 +713,12 @@ mod tests {
             conv_id: 0xAABB_CCDD,
             session_id: 0x1122_3344,
             role: PunchRole::Host,
+            attempt_id: 0x0102_0304,
         };
         let mut out = Vec::new();
         encode_packet(&punch, &mut out);
         assert_eq!(out[2], 0x02);
-        assert_eq!(out.len(), HEADER_LEN + 25);
+        assert_eq!(out.len(), HEADER_LEN + 29);
         assert_eq!(parse_packet(&out).unwrap(), punch);
 
         let open = Packet::RelayOpenReq {
@@ -635,6 +771,7 @@ mod tests {
             conv_id: 9,
             session_id: 0,
             role: PunchRole::Client,
+            attempt_id: 0,
         };
         encode_packet_version(&punch, LEGACY_PROTOCOL_VERSION, &mut out);
         assert_eq!(out[2], 0x01);
@@ -660,10 +797,26 @@ mod tests {
         let err = Packet::ConnectErr {
             target_id: 42,
             err_code: ConnectErrCode::UpdateRequired,
+            attempt_id: 0,
         };
         let mut out = Vec::new();
         encode_packet_version(&err, LEGACY_PROTOCOL_VERSION, &mut out);
         assert_eq!(out[2], 0x01);
+        assert_eq!(out.len(), HEADER_LEN + 5);
+        assert_eq!(parse_packet(&out).unwrap(), err);
+    }
+
+    #[test]
+    fn test_connect_err_v2_roundtrip_with_attempt() {
+        let err = Packet::ConnectErr {
+            target_id: 42,
+            err_code: ConnectErrCode::InvalidPassword,
+            attempt_id: 7,
+        };
+        let mut out = Vec::new();
+        encode_packet(&err, &mut out);
+        assert_eq!(out[2], 0x02);
+        assert_eq!(out.len(), HEADER_LEN + 9);
         assert_eq!(parse_packet(&out).unwrap(), err);
     }
 
@@ -676,5 +829,53 @@ mod tests {
         );
         out = vec![MAGIC[0], MAGIC[1], 0x02, 0x10, 0, 0, 0];
         assert_eq!(parse_packet(&out), Err(ProtocolError::InvalidPayload));
+    }
+    #[test]
+    fn test_v2_binary_vectors_shared_with_clients() {
+        // ConnectErr v2 Busy: "RV" 02 07 + target BE + 06 + attempt BE(7).
+        let err = Packet::ConnectErr {
+            target_id: 0x1122_3344,
+            err_code: ConnectErrCode::Busy,
+            attempt_id: 7,
+        };
+        let mut out = Vec::new();
+        encode_packet(&err, &mut out);
+        assert_eq!(
+            out,
+            vec![0x52, 0x56, 0x02, 0x07, 0x11, 0x22, 0x33, 0x44, 0x06, 0x00, 0x00, 0x00, 0x07]
+        );
+        assert_eq!(parse_packet(&out).unwrap(), err);
+
+        // DisconnectNotify v2: source, target, session_id (tutti BE).
+        let disc = Packet::DisconnectNotify {
+            source_id: 0x1122_3344,
+            target_id: 0x5566_7788,
+            session_id: 5,
+        };
+        out.clear();
+        encode_packet(&disc, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                0x52, 0x56, 0x02, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x00, 0x00,
+                0x00, 0x05
+            ]
+        );
+        assert_eq!(parse_packet(&out).unwrap(), disc);
+
+        // RelayKcpData v2: sovraccarico 16 byte (header 4 + id 12) prima di KCP.
+        let data = Packet::RelayKcpData {
+            source_id: 1,
+            target_id: 2,
+            session_id: 3,
+            kcp_frame: &[0xAA],
+        };
+        out.clear();
+        encode_packet(&data, &mut out);
+        assert_eq!(
+            out,
+            vec![0x52, 0x56, 0x02, 0x10, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0xAA]
+        );
+        assert_eq!(parse_packet(&out).unwrap(), data);
     }
 }

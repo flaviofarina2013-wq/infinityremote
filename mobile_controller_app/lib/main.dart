@@ -1,13 +1,26 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'l10n/l10n.dart';
 import 'protocol/rv_protocol.dart';
 import 'screens/phone_host_screen.dart';
 import 'screens/remote_session_screen.dart';
 import 'services/controller_session_service.dart';
+import 'services/host_storage_service.dart';
+import 'services/phone_tools.dart';
+import 'session/address_book.dart';
+import 'session/reconnect.dart';
+import 'session/ui/companies_view.dart';
+import 'session/ui/history_view.dart';
+import 'session/ui/kit.dart';
+import 'session/ui/tool_views.dart';
 import 'ui/app_theme.dart';
+import 'ui/home_header.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  L10n.setPreference(await HostStorageService.loadLanguage());
   runApp(const MobileControllerApp());
 }
 
@@ -18,11 +31,17 @@ class MobileControllerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'InfinityRemote',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.build(),
-      home: AppModeShell(autoConnect: autoConnect),
+    return ValueListenableBuilder<String>(
+      valueListenable: L10n.current,
+      builder: (_, language, _) => MaterialApp(
+        title: 'InfinityRemote',
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.build(),
+        locale: Locale(language),
+        supportedLocales: L10n.languages.keys.map(Locale.new),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: AppModeShell(autoConnect: autoConnect),
+      ),
     );
   }
 }
@@ -85,6 +104,21 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
 
   int _preferredCodec = RvProtocol.codecAuto;
   bool _obscurePassword = true;
+  bool _connecting = false;
+  final Reconnector _reconnector = Reconnector();
+  late final BookContext _bookContext = BookContext(
+    book: _session.book,
+    history: _session.history,
+    presence: _session.presence,
+    onOpen: (entry, mode) => unawaited(_openEntry(entry, mode)),
+    onContact: (kind, value) => unawaited(_contact(kind, value)),
+  );
+  bool _wasOpen = false;
+  bool _wasConnected = false;
+  bool _sessionOpen = false;
+
+  /// Come rifare l'ultima connessione, se cade.
+  ({int id, String password, int codec, OpenMode mode})? _last;
 
   @override
   void initState() {
@@ -105,8 +139,115 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final open = _session.isSessionConnected;
+    final connected = open && _session.hostAnswered;
+    if (connected && !_wasConnected) {
+      final again = _reconnector.active;
+      _reconnector.stop();
+      if (again) unawaited(_showSession(_last?.mode ?? OpenMode.control));
+    }
+    if (!open && _wasOpen) {
+      if (_wasConnected) {
+        _onDropped();
+      } else {
+        _reconnector.unanswered(_session.lastCloseReason);
+      }
+    }
+    _wasOpen = open;
+    _wasConnected = connected;
+    // Password cambiata o versione vecchia: riprovare non serve.
+    if (_reconnector.active &&
+        const {2, 4, 5}.contains(_session.lastErrorCode)) {
+      _reconnector.stop();
+    }
+    setState(() {});
   }
+
+  /// La sessione è finita: se nessuno l'ha chiusa si riprova da soli.
+  void _onDropped() {
+    final last = _last;
+    if (last == null) return;
+    final reason = _session.lastCloseReason;
+    final restart =
+        _session.restartPending && (reason == 'remoto' || reason == 'timeout');
+    if (!restart && reason != 'timeout') return;
+    _reconnector.start(
+      id: last.id,
+      why: restart ? ReconnectReason.restart : ReconnectReason.dropped,
+      attempt: () async {
+        final state = _session.connectionState;
+        if (!mounted ||
+            _connecting ||
+            (state != ControllerConnectionState.readyOnline &&
+                state != ControllerConnectionState.offline)) {
+          return;
+        }
+        await _session.connectToHost(
+          hostId: last.id,
+          password: last.password,
+          preferredCodec: last.codec,
+        );
+      },
+    );
+  }
+
+  Future<void> _showSession(OpenMode mode) async {
+    if (_sessionOpen) return;
+    _sessionOpen = true;
+    _session.setViewOnly(mode == OpenMode.view);
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RemoteSessionScreen(
+          session: _session,
+          openFiles: mode == OpenMode.files,
+        ),
+      ),
+    );
+    _sessionOpen = false;
+  }
+
+  Future<void> _contact(String kind, String value) async {
+    if (!await PhoneTools.contact(kind, value) && mounted) {
+      toast(context, tr('Contatto non valido.'));
+    }
+  }
+
+  void _openHistory() => unawaited(
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => Scaffold(
+          backgroundColor: Ui.bg,
+          appBar: AppBar(
+            backgroundColor: Ui.bg,
+            surfaceTintColor: Colors.transparent,
+            title: Text(
+              tr('Registro sessioni'),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+          ),
+          body: SafeArea(
+            top: false,
+            child: HistoryView(
+              history: _session.history,
+              book: _session.book,
+              padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
+              onExport: (text, name) async {
+                final path = await PhoneTools.saveText(text, name);
+                if (!context.mounted) return;
+                toast(
+                  context,
+                  path == null
+                      ? tr('Rapporto non salvato.')
+                      : tr('Salvata in {path}', {'path': path}),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   Future<void> _registerServer() async {
     final port = int.tryParse(_serverPortCtrl.text.trim()) ?? 21116;
@@ -123,14 +264,18 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
     int? presetHostId,
     String? presetPass,
     int? presetCodec,
+    OpenMode mode = OpenMode.control,
   }) async {
+    // Un secondo tocco aprirebbe due registrazioni e due schermate.
+    if (_connecting) return;
+    _reconnector.stop();
     final parsedId =
         presetHostId ?? RvProtocol.parseDeviceId(_targetIdCtrl.text);
     if (parsedId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Inserisci un ID PC valido a 9 cifre (es. 123 456 789).',
+            tr('Inserisci un ID valido a 9 cifre (es. 123 456 789).'),
           ),
         ),
       );
@@ -141,33 +286,41 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
     final codec = presetCodec ?? _preferredCodec;
     final port = int.tryParse(_serverPortCtrl.text.trim()) ?? 21116;
     final typedHost = _serverIpCtrl.text.trim();
-    if (typedHost.isNotEmpty &&
+    final customHost =
+        typedHost.isNotEmpty &&
         typedHost != '127.0.0.1' &&
-        typedHost.toLowerCase() != 'localhost') {
-      _session.serverHost = typedHost;
-    }
-    _session.serverPort = port;
+        typedHost.toLowerCase() != 'localhost';
+    final serverChanged =
+        port != _session.serverPort ||
+        (customHost && typedHost != _session.serverHost);
 
-    await _session.connectToHost(
-      hostId: parsedId,
-      password: pass,
-      preferredCodec: codec,
-    );
+    setState(() => _connecting = true);
+    try {
+      // Server modificato a mano: la registrazione attuale vale per l'altro.
+      final registered =
+          !serverChanged ||
+          await _session.registerWithRendezVous(host: typedHost, port: port);
+      if (registered && mounted) {
+        _last = (id: parsedId, password: pass, codec: codec, mode: mode);
+        await _session.connectToHost(
+          hostId: parsedId,
+          password: pass,
+          preferredCodec: codec,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _connecting = false);
+    }
 
     if (!mounted) return;
     _serverIpCtrl.text = _session.serverHost;
     _serverPortCtrl.text = _session.serverPort.toString();
-    if (_session.statusError == null) {
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => RemoteSessionScreen(session: _session),
-        ),
-      );
-    }
+    if (_session.statusError == null) await _showSession(mode);
   }
 
   @override
   void dispose() {
+    _reconnector.dispose();
     _session.removeListener(_onStateChanged);
     _session.dispose();
     _serverIpCtrl.dispose();
@@ -180,18 +333,18 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
   (String, Color) _statusInfo() {
     switch (_session.connectionState) {
       case ControllerConnectionState.offline:
-        return ('OFFLINE', AppColors.danger);
+        return (tr('OFFLINE'), AppColors.danger);
       case ControllerConnectionState.registering:
-        return ('REGISTRO', AppColors.warn);
+        return (tr('REGISTRO'), AppColors.warn);
       case ControllerConnectionState.readyOnline:
-        return ('ONLINE', AppColors.accent);
+        return (tr('ONLINE'), AppColors.accent);
       case ControllerConnectionState.connecting:
       case ControllerConnectionState.punching:
-        return ('CONNESSIONE', AppColors.warn);
+        return (tr('CONNESSIONE'), AppColors.warn);
       case ControllerConnectionState.connectedP2pLan:
       case ControllerConnectionState.connectedP2pWan:
       case ControllerConnectionState.connectedRelay:
-        return ('SESSIONE', AppColors.accent);
+        return (tr('SESSIONE'), AppColors.accent);
     }
   }
 
@@ -203,20 +356,41 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            _buildHeader(statusLabel, statusColor),
+            HomeHeader(
+              statusLabel: statusLabel,
+              statusColor: statusColor,
+              hostMode: false,
+              onSwitchMode: widget.onSwitchToHost,
+            ),
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(18, 6, 18, 28),
                 children: [
+                  ReconnectBanner(
+                    _reconnector,
+                    onStop: _session.disconnectFromHost,
+                  ),
+                  LastSessionCard(_session.history),
                   _buildConnectPanel(),
-                  if (_session.statusError != null) ...[
+                  if (_session.statusError != null && !_reconnector.active) ...[
                     const SizedBox(height: 12),
                     _buildErrorBanner(_session.statusError!),
                   ],
-                  if (_session.savedHosts.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    _buildRecentHosts(),
-                  ],
+                  const SizedBox(height: 14),
+                  AppPanel(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                    child: CompaniesSection(_bookContext),
+                  ),
+                  const SizedBox(height: 14),
+                  AppPanel(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: UiTile(
+                      icon: Icons.history_rounded,
+                      title: tr('Registro sessioni'),
+                      subtitle: tr('Tempo per azienda, note e rapporto'),
+                      onTap: _openHistory,
+                    ),
+                  ),
                   const SizedBox(height: 14),
                   _buildAdvancedPanel(),
                 ],
@@ -228,83 +402,13 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
     );
   }
 
-  Widget _buildHeader(String statusLabel, Color statusColor) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: AppColors.accent,
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: const Icon(
-              Icons.desktop_windows_rounded,
-              color: AppColors.onAccent,
-              size: 21,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'InfinityRemote',
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                MicroLabel('Streaming desktop'),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                StatusDot(statusColor, size: 6),
-                const SizedBox(width: 6),
-                Text(
-                  statusLabel,
-                  style: const TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.0,
-                    color: AppColors.muted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (widget.onSwitchToHost != null)
-            IconButton(
-              tooltip: 'Fai controllare questo telefono',
-              icon: const Icon(Icons.phone_android_rounded, size: 20),
-              onPressed: widget.onSwitchToHost,
-            ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildConnectPanel() {
     return AppPanel(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const MicroLabel('Controlla un PC o un telefono'),
+          MicroLabel(tr('Controlla un PC o un telefono')),
           const SizedBox(height: 14),
           Container(
             decoration: BoxDecoration(
@@ -318,10 +422,7 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
               keyboardType: TextInputType.number,
               textAlign: TextAlign.center,
               cursorColor: AppColors.accent,
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9 ]')),
-                LengthLimitingTextInputFormatter(11),
-              ],
+              inputFormatters: [DeviceIdFormatter()],
               style: AppType.mono.copyWith(
                 fontSize: 27,
                 fontWeight: FontWeight.w700,
@@ -347,9 +448,12 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
             obscureText: _obscurePassword,
             style: const TextStyle(fontSize: 14),
             decoration: InputDecoration(
-              labelText: 'Password (opzionale)',
+              labelText: tr('Password (opzionale)'),
               prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18),
               suffixIcon: IconButton(
+                tooltip: _obscurePassword
+                    ? tr('Mostra password')
+                    : tr('Nascondi password'),
                 iconSize: 18,
                 icon: Icon(
                   _obscurePassword
@@ -366,7 +470,7 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          const MicroLabel('Codec video'),
+          MicroLabel(tr('Codec video')),
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
@@ -383,13 +487,29 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
           SizedBox(
             width: double.infinity,
             child: FilledButton(
-              onPressed: () => _connectToTargetPc(),
-              child: const Row(
+              onPressed: _connecting ? null : () => _connectToTargetPc(),
+              child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text('CONNETTI AL PC'),
-                  SizedBox(width: 8),
-                  Icon(Icons.arrow_outward_rounded, size: 17),
+                  Flexible(
+                    child: Text(
+                      _connecting ? tr('CONNESSIONE...') : tr('CONNETTI AL PC'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_connecting)
+                    const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.muted,
+                      ),
+                    )
+                  else
+                    const Icon(Icons.arrow_outward_rounded, size: 17),
                 ],
               ),
             ),
@@ -401,11 +521,15 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
 
   Widget _codecChip(String label, int value) {
     final selected = _preferredCodec == value;
+    final supported = _session.supportedCodecs.contains(value);
     return ChoiceChip(
       label: Text(label),
       selected: selected,
       showCheckmark: false,
-      onSelected: (_) => setState(() => _preferredCodec = value),
+      tooltip: supported ? null : tr('Questo telefono non apre questo codec'),
+      onSelected: supported
+          ? (_) => setState(() => _preferredCodec = value)
+          : null,
       backgroundColor: AppColors.surfaceAlt,
       selectedColor: AppColors.accent,
       side: BorderSide(color: selected ? AppColors.accent : AppColors.line),
@@ -447,115 +571,32 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
     );
   }
 
-  Widget _buildRecentHosts() {
-    return AppPanel(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const MicroLabel('PC recenti'),
-              const Spacer(),
-              Text(
-                '${_session.savedHosts.length}',
-                style: AppType.mono.copyWith(
-                  fontSize: 11,
-                  color: AppColors.muted,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          ..._session.savedHosts.map((host) {
-            final codecTag = switch (host.preferredCodec) {
-              RvProtocol.codecAuto => 'Auto',
-              RvProtocol.codecAv1 => 'AV1',
-              RvProtocol.codecH264 => 'H.264',
-              RvProtocol.codecH265 => 'H.265',
-              _ => 'VP9',
-            };
-            return InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () {
-                _targetIdCtrl.text = RvProtocol.formatDeviceId(host.hostId);
-                _passwordCtrl.text = host.lastPassword;
-                _connectToTargetPc(
-                  presetHostId: host.hostId,
-                  presetPass: host.lastPassword,
-                  presetCodec: _preferredCodec,
-                );
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 9),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceAlt,
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      child: const Icon(
-                        Icons.computer_rounded,
-                        size: 17,
-                        color: AppColors.accent,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            RvProtocol.formatDeviceId(host.hostId),
-                            style: AppType.mono.copyWith(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.4,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Codec $codecTag',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: AppColors.muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Rimuovi',
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 17,
-                      color: AppColors.muted,
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () => _session.removeSavedHost(host.hostId),
-                    ),
-                    Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: const Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 14,
-                        color: AppColors.text,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-        ],
-      ),
+  Future<void> _openEntry(BookEntry entry, OpenMode mode) async {
+    _targetIdCtrl.text = BookEntry.formatId(entry.id);
+    _passwordCtrl.text = entry.password;
+    final home = (
+      host: _serverIpCtrl.text.trim(),
+      port: int.tryParse(_serverPortCtrl.text.trim()) ?? 21116,
     );
+    final elsewhere = entry.server.isNotEmpty && entry.server != home.host;
+    if (elsewhere) {
+      _serverIpCtrl.text = entry.server;
+      _serverPortCtrl.text = '${entry.port > 0 ? entry.port : 21116}';
+    }
+    await _connectToTargetPc(
+      presetHostId: entry.id,
+      presetPass: entry.password,
+      // Con "Auto" vale il codec usato l'ultima volta.
+      presetCodec: _preferredCodec == RvProtocol.codecAuto
+          ? entry.codec
+          : _preferredCodec,
+      mode: mode,
+    );
+    if (!elsewhere || !mounted) return;
+    // Un dispositivo su un altro server non cambia quello di sempre.
+    _serverIpCtrl.text = home.host;
+    _serverPortCtrl.text = '${home.port}';
+    await _registerServer();
   }
 
   Widget _buildAdvancedPanel() {
@@ -570,14 +611,15 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
         data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
           tilePadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 2),
-          childrenPadding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+          // Sopra serve posto per le etichette dei campi.
+          childrenPadding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
           iconColor: AppColors.accent,
           collapsedIconColor: AppColors.muted,
           shape: const Border(),
           collapsedShape: const Border(),
-          title: const MicroLabel('Avanzate'),
-          subtitle: const Text(
-            'Server, identità, log',
+          title: MicroLabel(tr('Avanzate')),
+          subtitle: Text(
+            tr('Server, identità, log'),
             style: TextStyle(fontSize: 11.5, color: AppColors.muted),
           ),
           children: [
@@ -587,8 +629,8 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
                   child: TextField(
                     controller: _serverIpCtrl,
                     style: const TextStyle(fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Server',
+                    decoration: InputDecoration(
+                      labelText: tr('Server'),
                       isDense: true,
                       contentPadding: EdgeInsets.symmetric(
                         horizontal: 12,
@@ -604,8 +646,8 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
                     controller: _serverPortCtrl,
                     keyboardType: TextInputType.number,
                     style: const TextStyle(fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Porta',
+                    decoration: InputDecoration(
+                      labelText: tr('Porta'),
                       isDense: true,
                       contentPadding: EdgeInsets.symmetric(
                         horizontal: 12,
@@ -625,20 +667,27 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: const Text('Registra', style: TextStyle(fontSize: 12)),
+                  child: Text(tr('Registra'), style: TextStyle(fontSize: 12)),
                 ),
               ],
             ),
             const SizedBox(height: 16),
-            _infoRow('Questo telefono', _session.formattedMyId),
+            _infoRow(tr('Questo telefono'), _session.formattedMyId),
             const SizedBox(height: 8),
             _infoRow('LAN', _session.myLanIp),
             const SizedBox(height: 8),
-            _infoRow('Pubblico', _session.myPublicEndpoint),
+            _infoRow(tr('Pubblico'), _session.myPublicEndpoint),
             const SizedBox(height: 8),
-            _infoRow('Decoder', _session.av1Supported ? 'AV1 hardware' : 'VP9'),
+            _infoRow(
+              'Decoder AV1',
+              _session.av1Accelerated
+                  ? tr('Hardware')
+                  : _session.av1Supported
+                  ? tr('Software')
+                  : tr('Non disponibile'),
+            ),
             const SizedBox(height: 16),
-            const MicroLabel('Log rete'),
+            MicroLabel(tr('Log rete')),
             const SizedBox(height: 8),
             Container(
               height: 124,
@@ -647,25 +696,32 @@ class _ControllerHomeScreenState extends State<ControllerHomeScreen> {
                 color: AppColors.bg,
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: ListView.builder(
-                itemCount: _session.logs.length,
-                itemBuilder: (_, idx) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(
-                    _session.logs[idx],
-                    style: AppType.mono.copyWith(
-                      fontSize: 10,
-                      color: AppColors.muted,
-                      height: 1.3,
+              child: _session.logs.isEmpty
+                  ? Center(
+                      child: Text(
+                        tr('Nessun evento.'),
+                        style: TextStyle(fontSize: 12, color: AppColors.muted),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: _session.logs.length,
+                      itemBuilder: (_, idx) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          _session.logs[idx],
+                          style: AppType.mono.copyWith(
+                            fontSize: 10,
+                            color: AppColors.muted,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ),
             ),
             const SizedBox(height: 10),
             Text(
               'Build $kControllerBuildTag',
-              style: const TextStyle(fontSize: 9.5, color: AppColors.muted),
+              style: const TextStyle(fontSize: 11, color: AppColors.muted),
             ),
           ],
         ),

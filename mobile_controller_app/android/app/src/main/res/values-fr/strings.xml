@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Permet au PC d\'envoyer des appuis, des glissements et du texte à ce téléphone lorsqu\'il sert d\'hôte.</string>
+    <string name="screen_share_channel_name">Partage d\'écran</string>
+    <string name="screen_share_channel_description">Affichée lorsque le téléphone peut être contrôlé à distance</string>
+    <string name="screen_share_active">Partage d\'écran actif</string>
+</resources>

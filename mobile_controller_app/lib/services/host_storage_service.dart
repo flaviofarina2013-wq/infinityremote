@@ -83,6 +83,31 @@ class HostStorageService {
     }
   }
 
+  /// Un file nella cartella privata dell'app.
+  static Future<File> file(String name) async =>
+      File('${(await _getDir()).path}/$name');
+
+  static const _languageFile = 'ui_language.txt';
+
+  /// Lingua scelta dall'utente, null = lingua del telefono.
+  static Future<String?> loadLanguage() async {
+    try {
+      final file = File('${(await _getDir()).path}/$_languageFile');
+      return file.existsSync() ? file.readAsStringSync().trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveLanguage(String? code) async {
+    try {
+      final file = File('${(await _getDir()).path}/$_languageFile');
+      file.writeAsStringSync(code ?? '');
+    } catch (_) {
+      // Una preferenza persa non deve bloccare l'app.
+    }
+  }
+
   static Future<ControllerPersistentConfig> load() async {
     final dir = await _getDir();
     final tokenFile = File('${dir.path}/controller_token.hex');

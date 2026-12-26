@@ -20,18 +20,44 @@ relay KCP, LAN, alternativa gratuita TeamViewer, AnyDesk, RustDesk.
 
 ## Download (GitHub Releases)
 
-> **Beta**: la release `v1.9.3` e pubblicata come **pre-release** per provare
-> PC–PC, PC–telefono e telefono host. L'APK Android e firmato con la chiave
-> **debug** e serve solo per le prove (non e pubblicabile come release
-> ufficiale; vedi "Firma Android e release").
+Versione attuale: **2.4.0** (26 dicembre 2026). Novità di ogni versione in
+[CHANGELOG.md](CHANGELOG.md).
 
-- **PC Windows**: [InfinityRemote-PC-Setup-1.9.3.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe) — setup unico con App PC Host e Server Rendez-vous.
-- **PC portatile**: [InfinityRemote-PC-Portable-1.9.3.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip)
-- **Telefono Android (APK debug)**: [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk)
+- **PC Windows**: [InfinityRemote-PC-Setup-2.4.0.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Setup-2.4.0.exe) — setup unico con App PC e Server Rendez-vous.
+- **PC portatile**: [InfinityRemote-PC-Portable-2.4.0.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Portable-2.4.0.zip) — senza installazione e senza server.
+- **Telefono Android**: [InfinityRemote-Telefono-2.4.0.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.apk)
+- **Telefono, dentro uno ZIP**: [InfinityRemote-Telefono-2.4.0.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.zip) — per mandarlo su WhatsApp, che non apre gli APK.
+- **Solo il server**: [InfinityRemote-Server-2.4.0.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Server-2.4.0.exe)
 - Tutte le release: https://github.com/flaviofarina2013-wq/infinityremote/releases
 
 Dopo il setup, avvia prima **Server Rendez-vous** e poi **InfinityRemote PC (Host)** dal menu Start.
+Aggiorna **sia il PC sia il telefono**: con una versione vecchia da un lato la
+sessione non è cifrata e file, chat e strumenti non compaiono.
 
+## Che cosa fa
+
+- Schermo a 1920×1080 con H.264, H.265, VP9 e AV1, audio del PC, mouse, tastiera e gamepad.
+- Telefono → PC, PC → PC e PC → telefono.
+- Sessioni cifrate (X25519, ChaCha20-Poly1305), codice in due passaggi, conferma a
+  ogni connessione, permessi, dispositivi bloccati e registro degli accessi.
+- File e cartelle nei due sensi, con ripresa; chat e lavagna.
+- Rubrica per aziende, sedi e reparti, con stato acceso/spento, tempo delle
+  sessioni e rapporto da esportare.
+- Per i PC Windows: stato e programmi, riga di comando, comandi salvati, blocco,
+  riavvio, accensione a distanza. Dal PC anche registrazione, schermate e porte di rete.
+- Interfaccia in italiano, inglese, spagnolo, francese, tedesco, portoghese e rumeno.
+
+## Limiti attuali
+
+- **Nessuna firma ufficiale.** L'APK è firmato con la chiave di debug e gli
+  eseguibili Windows non sono firmati: Android e Windows chiedono una conferma in più.
+- **Solo Windows e Android.** Niente macOS, iOS o Linux.
+- **Nessun servizio gestito.** Il server lo avvii tu; con il CGNAT del provider
+  serve un IP pubblico, un server esterno o una VPN mesh.
+- **Mancano** chiamate vocali, stampa remota, Ctrl+Alt+Canc e il controllo della
+  schermata di blocco di Windows.
+- **Prove.** Il telefono è stato provato su un emulatore; la cifratura usa
+  algoritmi standard ma nessun esperto esterno ha controllato il codice.
 
 ## Avvio rapido (PC e telefono sulla stessa rete Wi-Fi/LAN)
 
@@ -54,7 +80,7 @@ Dopo il setup, avvia prima **Server Rendez-vous** e poi **InfinityRemote PC (Hos
 
 3. **Installa e avvia l'app Telefono**:
    ```powershell
-   adb install -r InfinityRemote-Telefono-1.9.3.apk
+   adb install -r InfinityRemote-Telefono-2.4.0.apk
    ```
    Alla prima registrazione l'app cerca il server in broadcast sulla LAN.
    Inserisci l'ID del PC (e la password) e premi **CONNETTI AL PC**.
@@ -75,7 +101,7 @@ corretto (e un pulsante per copiarlo).
 > chiave ufficiale, gli aggiornamenti successivi con la stessa chiave
 > conservano i dati senza disinstallare.
 
-## Provare PC–PC, telefono host e PC–telefono (beta)
+## PC–PC, telefono host e PC–telefono
 
 Tutti i dispositivi devono usare lo stesso Server Rendez-vous. Avvialo su
 un PC (es. PC A) e consenti UDP 21116 nel Firewall di Windows. Su ogni
@@ -144,7 +170,7 @@ adb logcat -s flutter
 Esempio di sessione corretta:
 
 ```
-[CTRL] Build v1.9.2 (2026-12-15) cattura 1080p + decoder adattivo
+[CTRL] Build v2.4.0 (2026-12-26)
 [CTRL] Server Rendez-Vous trovato: 192.168.1.50:21116
 [CTRL] Controller registrato! ID: 987 654 321 | Pubblico: ...
 [CTRL] PunchInit ricevuto per PC 123 456 789 (ConvID=...)
@@ -248,7 +274,7 @@ flutter build apk --release
 
 ### Manifest e verifica della release
 
-- `RELEASE_MANIFEST.json`: schema 1, tag `v1.9.3`, elenco degli artefatti
+- `RELEASE_MANIFEST.json`: schema 1, tag `v2.4.0`, elenco degli artefatti
   (APK, ZIP portatile, Setup, `vc_redist`), dimensioni e SHA-256, versione e
   compatibilita del protocollo, stato della firma
   (`android_signing.status`), certificato atteso
@@ -257,15 +283,17 @@ flutter build apk --release
   `dist/`. Uso:
   ```powershell
   py -3 scripts/verify-release.py --manifest RELEASE_MANIFEST.json --dist dist
-  py -3 scripts/verify-release.py --check-apk-signature dist/InfinityRemote-Telefono-1.9.3.apk
+  py -3 scripts/verify-release.py --check-apk-signature dist/InfinityRemote-Telefono-2.4.0.apk
   ```
   Il gate di pubblicazione fallisce se `expected_certificate_sha256` e
   vuoto oppure se l'APK in `dist/` e firmato debug o non e pubblicabile.
 
 Stato attuale: la chiave ufficiale non e disponibile, quindi
 `expected_certificate_sha256` e `null` e `android_signing.status` e
-`blocked`. L'APK in `dist/` e firmato debug: la release non e pubblicabile
-finche non viene impostato il certificato ufficiale.
+`blocked`. L'APK distribuito nelle release di GitHub e firmato con la chiave
+debug, la stessa di tutte le versioni pubblicate: si aggiorna sopra le
+precedenti, ma lo script segnala il gate come non superato finche non viene
+impostato il certificato ufficiale.
 
 ### Workflow di release
 
@@ -281,8 +309,8 @@ finche non viene impostato il certificato ufficiale.
   `Compress-Archive` e il Setup con Inno Setup (`ISCC.exe`, installato via
   Chocolatey se assente) e carica gli artefatti.
 
-Non crea release GitHub automatiche. Il workflow non e stato eseguito su
-GitHub; gli hash nel manifest vanno aggiornati dopo una build con la chiave
+Se i segreti di firma non ci sono, il job `apk` viene saltato con un avviso e
+non carica nessun APK. Non crea release GitHub automatiche; gli hash nel manifest vanno aggiornati dopo una build con la chiave
 ufficiale, perche rebuild successivi non sono garantiti identici.
 
 ## Come viene scelta la rete
@@ -294,7 +322,7 @@ ufficiale, perche rebuild successivi non sono garantiti identici.
 - L'app Telefono rileva il server con una `DiscoverReq` UDP in broadcast
   (`0x12`) su ogni interfaccia IPv4 e usa l'indirizzo del primo
   `DiscoverAck` (`0x13`).
-- Se il P2P diretto non si stabilisce entro ~2,5 s, entrambe le app passano
+- Se il P2P diretto non si stabilisce entro ~0,8 s, entrambe le app passano
   automaticamente al relay KCP attraverso il server.
 
 ## Uso del PC da fuori casa
@@ -407,14 +435,29 @@ non è raggiungibile perché è il NAT dell'operatore a riscrivere la porta
 Con l'IP pubblico il relay funziona sempre, anche quando il P2P non è
 possibile (server e PC Host sulla stessa LAN non si scambiano l'endpoint
 pubblico del PC): il video passa dal server, che è raggiungibile da fuori.
-L'app Telefono passa al relay entro ~1 s quando si accorge che il PC non ha
+Le app passano al relay entro ~0,3 s quando si accorge che il PC non ha
 un indirizzo pubblico raggiungibile, quindi non si perdono secondi in attesa.
 
 L'IP pubblico residenziale cambia nel tempo: nel campo **Server Rendez-Vous**
 del telefono si può scrivere un nome DNS (es. un DDNS gratuito tipo
 `casarossa.duckdns.org`) invece dell'IP, così non va aggiornato a mano.
 
-## Prestazioni del flusso video
+## Prestazioni della 2.4.0
+
+Misure fatte con due programmi sullo stesso PC e con un telefono emulato.
+
+| | Misura |
+|---|---|
+| Collegamento diretto | circa 35 ms |
+| Prima immagine, PC–PC | 0,2–0,5 s |
+| Collegamento tramite il server | circa 0,8 s |
+| Fluidità PC–PC a 1920×1080 | 59 fps con circa 4 Mbps |
+| Ritardo PC–PC, dalla cattura all'arrivo | 6–8 ms, più circa 6 ms di decodifica |
+
+## Note tecniche sul flusso video (dalla 1.9.2)
+
+Descrivono come è nata la pipeline. Alcuni valori sono cambiati nelle versioni
+successive: fanno fede il codice e [CHANGELOG.md](CHANGELOG.md).
 
 La cattura e l'encoding lavorano a **1920×1080**, senza ridurre la risoluzione.
 L'encoder hardware AMF regge 60 fps a 1080p (benchmark sintetico: ~118 fps) e

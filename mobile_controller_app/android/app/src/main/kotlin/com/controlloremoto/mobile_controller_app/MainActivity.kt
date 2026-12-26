@@ -5,14 +5,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
+import android.media.AudioManager
 import android.media.MediaFormat
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
-import android.view.Surface
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyEvent
+import android.view.MotionEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -26,6 +28,7 @@ class MainActivity : FlutterActivity() {
         private const val AUDIO_CHANNEL = "com.remotecontrol/audio_player"
         private const val PHONE_HOST_CHANNEL = "com.remotecontrol/phone_host"
         private const val PHONE_HOST_EVENTS = "com.remotecontrol/phone_host_events"
+        private const val GAMEPAD_CHANNEL = "com.remotecontrol/gamepad"
         private const val REQ_MEDIA_PROJECTION = 4701
         private const val CODEC_VP9 = 1
         private const val CODEC_AV1 = 2
@@ -44,23 +47,119 @@ class MainActivity : FlutterActivity() {
         else -> MIME_VP9
     }
 
+    // --- Gamepad fisico (Bluetooth/USB) -> eventi per Dart -----------------
+    private fun connectedGamepad(): InputDevice? {
+        try {
+            for (id in InputDevice.getDeviceIds()) {
+                val device = InputDevice.getDevice(id) ?: continue
+                if (isGamepad(device)) return device
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
+
+    private fun reportGamepadConnection(force: Boolean = false) {
+        val device = connectedGamepad()
+        val name = device?.name ?: ""
+        val connected = device != null
+        val wasConnected = lastGamepadName != null
+        if (!force && connected == wasConnected && (!connected || name == lastGamepadName)) {
+            return
+        }
+        lastGamepadName = if (connected) name else null
+        gamepadSink?.success(
+            mapOf(
+                "type" to "connection",
+                "connected" to connected,
+                "name" to name,
+            )
+        )
+    }
+
+    // Le sorgenti sono maschere con bit in comune: SOURCE_GAMEPAD condivide
+    // quello dei "tasti" con qualunque tastiera, compresi i tasti volume del
+    // telefono. Con "!= 0" tutti passavano per un gamepad e sparivano.
+    private fun isGamepad(device: InputDevice): Boolean =
+        device.supportsSource(InputDevice.SOURCE_GAMEPAD) ||
+            device.supportsSource(InputDevice.SOURCE_JOYSTICK)
+
+    private fun isGamepadSource(event: InputEvent): Boolean =
+        event.device?.let { isGamepad(it) } ?: false
+
+    /** Tasti di sistema: restano al telefono anche se li manda un gamepad. */
+    private fun isSystemKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_VOLUME_UP,
+        KeyEvent.KEYCODE_VOLUME_DOWN,
+        KeyEvent.KEYCODE_VOLUME_MUTE,
+        KeyEvent.KEYCODE_POWER,
+        KeyEvent.KEYCODE_HEADSETHOOK -> true
+        else -> false
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // I tasti volume regolano sempre l'audio del PC, anche quando in quel
+        // momento non sta suonando nulla (senza, regolano la suoneria).
+        volumeControlStream = AudioManager.STREAM_MUSIC
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!isSystemKey(event.keyCode) && isGamepadSource(event)) {
+            val action = event.action
+            if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
+                reportGamepadConnection()
+                gamepadSink?.success(
+                    mapOf(
+                        "type" to "key",
+                        "keyCode" to event.keyCode,
+                        "action" to if (action == KeyEvent.ACTION_DOWN) "down" else "up",
+                    )
+                )
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_MOVE && isGamepadSource(event)) {
+            val sink = gamepadSink ?: return super.onGenericMotionEvent(event)
+            reportGamepadConnection()
+            sink.success(
+                mapOf(
+                    "type" to "motion",
+                    "lx" to event.getAxisValue(MotionEvent.AXIS_X).toDouble(),
+                    "ly" to event.getAxisValue(MotionEvent.AXIS_Y).toDouble(),
+                    "rx" to event.getAxisValue(MotionEvent.AXIS_Z).toDouble(),
+                    "ry" to event.getAxisValue(MotionEvent.AXIS_RZ).toDouble(),
+                    "hatX" to event.getAxisValue(MotionEvent.AXIS_HAT_X).toDouble(),
+                    "hatY" to event.getAxisValue(MotionEvent.AXIS_HAT_Y).toDouble(),
+                )
+            )
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
     private val audioPlayer = PcAudioPlayer()
     private var surfaceProducer: TextureRegistry.SurfaceProducer? = null
-    private var mediaCodec: MediaCodec? = null
+    private val videoDecoder = VideoDecoderEngine()
     private var currentCodecType: Int = 0
     private var currentWidth: Int = 0
     private var currentHeight: Int = 0
-    private var lastCsd: List<ByteArray>? = null
-    // Un decoder appena creato (anche dopo il ritorno della surface) può
-    // partire solo da un keyframe.
-    private var needsKeyframe: Boolean = true
-    private val bufferInfo = MediaCodec.BufferInfo()
-    private val codecLock = Any()
     private var pendingProjectionResult: MethodChannel.Result? = null
     private var hostEventsSink: EventChannel.EventSink? = null
+    private var gamepadSink: EventChannel.EventSink? = null
+    private var lastGamepadName: String? = null
+    private val phoneTools by lazy { PhoneTools(this) }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PhoneTools.CHANNEL)
+            .setMethodCallHandler { call, result -> phoneTools.handle(call, result) }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
@@ -69,6 +168,12 @@ class MainActivity : FlutterActivity() {
                     "configure" -> handleConfigure(call, result)
                     "decodeFrame" -> handleDecodeFrame(call, result)
                     "isCodecSupported" -> handleIsCodecSupported(call, result)
+                    "isCodecAccelerated" -> {
+                        val info = VideoDecoderEngine.findDecoder(
+                            mimeFor(call.argument<Int>("codec") ?: CODEC_VP9)
+                        )
+                        result.success(info != null && VideoDecoderEngine.isHardware(info))
+                    }
                     "reset" -> handleReset(result)
                     "dispose" -> handleDispose(result)
                     else -> result.notImplemented()
@@ -111,6 +216,18 @@ class MainActivity : FlutterActivity() {
                 override fun onCancel(arguments: Any?) {
                     if (hostEventsSink === PhoneHostEvents.sink) PhoneHostEvents.sink = null
                     hostEventsSink = null
+                }
+            })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, GAMEPAD_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    gamepadSink = events
+                    reportGamepadConnection(force = true)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    gamepadSink = null
                 }
             })
 
@@ -196,6 +313,10 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PhoneTools.REQ_PICK) {
+            phoneTools.onPicked(resultCode, data)
+            return
+        }
         if (requestCode != REQ_MEDIA_PROJECTION) return
         val pending = pendingProjectionResult
         pendingProjectionResult = null
@@ -249,45 +370,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleInitialize(flutterEngine: FlutterEngine, result: MethodChannel.Result) {
-        synchronized(codecLock) {
-            try {
-                releaseCodecLocked()
-                surfaceProducer?.release()
-                val producer = flutterEngine.renderer.createSurfaceProducer()
-                producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
-                    override fun onSurfaceAvailable() {
-                        synchronized(codecLock) {
-                            if (currentCodecType != 0 && currentWidth > 0 && currentHeight > 0) {
-                                try {
-                                    // Al ritorno della surface i parametri di
-                                    // configurazione vanno riapplicati: quelli
-                                    // del flusso corrente sono in `lastCsd`.
-                                    configureCodecLocked(
-                                        currentCodecType, currentWidth, currentHeight, lastCsd
-                                    )
-                                } catch (_: Exception) {
-                                }
-                            }
-                        }
-                    }
+        try {
+            videoDecoder.stop()
+            surfaceProducer?.release()
+            val producer = flutterEngine.renderer.createSurfaceProducer()
+            producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
+                // Al ritorno della surface il primo frame riceve "serve un
+                // keyframe" e il decoder riparte da lì.
+                override fun onSurfaceAvailable() {}
 
-                    override fun onSurfaceCleanup() {
-                        synchronized(codecLock) {
-                            releaseCodecLocked()
-                        }
-                    }
-                })
-                surfaceProducer = producer
-                result.success(producer.id())
-            } catch (e: Exception) {
-                result.error("INIT_ERROR", e.message ?: "Failed to create SurfaceProducer", null)
-            }
+                override fun onSurfaceCleanup() {
+                    videoDecoder.stop()
+                }
+            })
+            surfaceProducer = producer
+            result.success(producer.id())
+        } catch (e: Exception) {
+            result.error("INIT_ERROR", e.message ?: "Failed to create SurfaceProducer", null)
         }
     }
 
     private fun handleIsCodecSupported(call: MethodCall, result: MethodChannel.Result) {
         val codecType = call.argument<Int>("codec") ?: CODEC_VP9
-        val supported = findDecoderForMime(mimeFor(codecType)) != null
+        val supported = VideoDecoderEngine.findDecoder(mimeFor(codecType)) != null
         result.success(supported)
     }
 
@@ -362,226 +467,79 @@ class MainActivity : FlutterActivity() {
         // Per H.264/H.265 il csd può arrivare come Annex-B unico (SPS+PPS):
         // MediaCodec vuole csd-0/csd-1 separati.
         val csdList = csd?.let { extractCsd(codecType, it) ?: listOf(it) }
-        synchronized(codecLock) {
-            try {
-                configureCodecLocked(codecType, width, height, csdList)
-                result.success(true)
-            } catch (e: Exception) {
-                releaseCodecLocked()
-                result.error("CONFIG_ERROR", e.message ?: "MediaCodec configure failed", null)
-            }
+        try {
+            configureDecoder(codecType, width, height, csdList)
+            result.success(true)
+        } catch (e: Exception) {
+            videoDecoder.stop()
+            result.error("CONFIG_ERROR", e.message ?: "MediaCodec configure failed", null)
         }
     }
 
-    private fun configureCodecLocked(
-        codecType: Int,
-        width: Int,
-        height: Int,
-        csd: List<ByteArray>? = null
+    private fun configureDecoder(
+        codecType: Int, width: Int, height: Int, csd: List<ByteArray>?
     ) {
         val producer = surfaceProducer ?: throw IllegalStateException("Texture not initialized")
-        releaseCodecLocked()
-
         val safeWidth = width.coerceAtLeast(16)
         val safeHeight = height.coerceAtLeast(16)
+        if (safeWidth != currentWidth || safeHeight != currentHeight) {
+            // La surface vecchia può sparire: prima si stacca il decoder.
+            videoDecoder.stop()
+        }
         producer.setSize(safeWidth, safeHeight)
-        val surface: Surface = producer.getSurface()
-
-        val mime = mimeFor(codecType)
-        val decoderName = findDecoderForMime(mime)
-        val codec = if (decoderName != null) {
-            MediaCodec.createByCodecName(decoderName)
-        } else {
-            MediaCodec.createDecoderByType(mime)
-        }
-
-        val format = MediaFormat.createVideoFormat(mime, safeWidth, safeHeight)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Decodifica immediata, senza bufferizzare frame (latenza minima).
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-        }
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, safeWidth * safeHeight * 2)
-        // Suggerisce al codec che vogliamo reagire subito, non risparmiare.
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setFloat(MediaFormat.KEY_OPERATING_RATE, 60f)
-        }
-        if (csd != null && csd.isNotEmpty()) {
-            csd.forEachIndexed { index, bytes ->
-                format.setByteBuffer("csd-$index", java.nio.ByteBuffer.wrap(bytes))
-            }
-        }
-
-        codec.configure(format, surface, null, 0)
-        codec.start()
-
-        mediaCodec = codec
+        videoDecoder.configure(
+            mimeFor(codecType), safeWidth, safeHeight, csd, producer.getSurface()
+        )
         currentCodecType = codecType
         currentWidth = safeWidth
         currentHeight = safeHeight
-        lastCsd = csd
     }
 
+    /// Risposta: frame andati a schermo dall'ultima chiamata, -1 = serve un
+    /// keyframe, -2 = decoder troppo lento (serve un keyframe e meno carico).
     private fun handleDecodeFrame(call: MethodCall, result: MethodChannel.Result) {
         val payload = call.argument<ByteArray>("payload")
         val ptsUs = (call.argument<Number>("ptsUs") ?: 0L).toLong()
         val isKeyframe = call.argument<Boolean>("isKeyframe") ?: false
         val codecType = call.argument<Int>("codec") ?: CODEC_VP9
-        val width = call.argument<Int>("width") ?: currentWidth
-        val height = call.argument<Int>("height") ?: currentHeight
+        val width = (call.argument<Int>("width") ?: 0).let { if (it > 0) it else 1920 }
+        val height = (call.argument<Int>("height") ?: 0).let { if (it > 0) it else 1080 }
 
         if (payload == null || payload.isEmpty()) {
-            result.success(false)
+            result.success(0)
             return
         }
-
-        synchronized(codecLock) {
-            try {
-                val decoderNeedsReconfigure = mediaCodec == null ||
-                    codecType != currentCodecType ||
-                    (width > 0 && height > 0 && (width != currentWidth || height != currentHeight))
-                if (!isKeyframe && (decoderNeedsReconfigure || needsKeyframe)) {
-                    // Decoder nuovo o riconfigurato: un P-frame non è
-                    // decodificabile (mancano i riferimenti, e per AVC/HEVC
-                    // anche SPS/PPS). -1 dice a Dart di attendere un IDR e
-                    // chiedere subito una PLI.
-                    result.success(-1)
+        try {
+            val sameFormat = codecType == currentCodecType &&
+                width == currentWidth && height == currentHeight
+            if (!videoDecoder.running || !sameFormat) {
+                val csd = if (isKeyframe) extractCsd(codecType, payload) else null
+                val csdMissing = csd == null &&
+                    (codecType == CODEC_H264 || codecType == CODEC_H265)
+                if (!isKeyframe || csdMissing) {
+                    // Un P-frame non è decodificabile da un decoder nuovo.
+                    result.success(VideoDecoderEngine.NEED_KEYFRAME)
                     return
                 }
-                if (decoderNeedsReconfigure) {
-                    // Per AVC/HEVC MediaCodec pretende i parametri di
-                    // configurazione: li estraiamo dal keyframe. Se il
-                    // keyframe non li ripete si riusano quelli dell'ultimo
-                    // keyframe dello stesso codec.
-                    val freshCsd = extractCsd(codecType, payload)
-                    val csd = freshCsd ?: if (codecType == currentCodecType) lastCsd else null
-                    configureCodecLocked(
-                        codecType,
-                        if (width > 0) width else 1920,
-                        if (height > 0) height else 1080,
-                        csd
-                    )
-                }
-
-                val codec = mediaCodec ?: run {
-                    result.success(-1)
-                    return
-                }
-
-                // Un piccolo margine (2 ms) evita di scartare il frame quando
-                // il codec è occupato per pochi istanti. Se non basta si
-                // scarta, come nella versione che funzionava con VP9/H.265.
-                var inputDropped = false
-                var inputIndex = codec.dequeueInputBuffer(0L)
-                if (inputIndex < 0) {
-                    inputIndex = codec.dequeueInputBuffer(2000L)
-                }
-                if (inputIndex >= 0) {
-                    val inputBuffer = codec.getInputBuffer(inputIndex)
-                    if (inputBuffer != null) {
-                        inputBuffer.clear()
-                        if (payload.size <= inputBuffer.capacity()) {
-                            inputBuffer.put(payload)
-                            val flags = if (isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                            codec.queueInputBuffer(inputIndex, 0, payload.size, ptsUs, flags)
-                            if (isKeyframe) needsKeyframe = false
-                        } else {
-                            inputDropped = true
-                            codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
-                        }
-                    } else {
-                        // L'indice va sempre restituito al codec, altrimenti i
-                        // buffer di ingresso si esauriscono e il decoder si blocca.
-                        inputDropped = true
-                        codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
-                    }
-                } else {
-                    inputDropped = true
-                }
-
-                var renderedAny = 0
-                while (true) {
-                    val outIndex = codec.dequeueOutputBuffer(bufferInfo, 0L)
-                    if (outIndex >= 0) {
-                        val shouldRender = bufferInfo.size > 0
-                        codec.releaseOutputBuffer(outIndex, shouldRender)
-                        if (shouldRender) {
-                            renderedAny++
-                        }
-                    } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        val outFormat = codec.outputFormat
-                        val outW = outFormat.getInteger(MediaFormat.KEY_WIDTH)
-                        val outH = outFormat.getInteger(MediaFormat.KEY_HEIGHT)
-                        if (outW > 0 && outH > 0) {
-                            surfaceProducer?.setSize(outW, outH)
-                        }
-                    } else {
-                        break
-                    }
-                }
-
-                // -1 = frame non entrato nel decoder. Dart deve chiedere un
-                // IDR: decodificare i P-frame successivi mostrerebbe immagini
-                // sovrapposte (riferimenti mancanti).
-                result.success(if (inputDropped) -1 else renderedAny)
-            } catch (e: Exception) {
-                releaseCodecLocked()
-                result.error("DECODE_ERROR", e.message ?: "MediaCodec decode failed", null)
+                configureDecoder(codecType, width, height, csd)
             }
+            result.success(videoDecoder.submit(payload, ptsUs, isKeyframe))
+        } catch (e: Exception) {
+            videoDecoder.stop()
+            result.error("DECODE_ERROR", e.message ?: "MediaCodec decode failed", null)
         }
     }
 
     private fun handleReset(result: MethodChannel.Result) {
-        synchronized(codecLock) {
-            releaseCodecLocked()
-            result.success(true)
-        }
+        videoDecoder.stop()
+        result.success(true)
     }
 
     private fun handleDispose(result: MethodChannel.Result) {
-        synchronized(codecLock) {
-            releaseCodecLocked()
-            surfaceProducer?.release()
-            surfaceProducer = null
-            result.success(true)
-        }
-    }
-
-    private fun releaseCodecLocked() {
-        try {
-            mediaCodec?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            mediaCodec?.release()
-        } catch (_: Exception) {
-        }
-        mediaCodec = null
-        needsKeyframe = true
-        // currentCodecType/Width/Height e lastCsd restano: onSurfaceAvailable
-        // li usa per ricreare il decoder quando la surface torna disponibile.
-    }
-
-    private fun findDecoderForMime(mime: String): String? {
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        var fallbackSoftware: String? = null
-        for (info: MediaCodecInfo in list.codecInfos) {
-            if (info.isEncoder) continue
-            if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
-            val isHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                info.isHardwareAccelerated
-            } else {
-                !info.name.startsWith("OMX.google.", ignoreCase = true) &&
-                    !info.name.startsWith("c2.android.", ignoreCase = true)
-            }
-            if (isHardware) {
-                return info.name
-            }
-            if (fallbackSoftware == null) {
-                fallbackSoftware = info.name
-            }
-        }
-        return fallbackSoftware
+        videoDecoder.stop()
+        surfaceProducer?.release()
+        surfaceProducer = null
+        result.success(true)
     }
 
     override fun onDestroy() {
@@ -591,11 +549,9 @@ class MainActivity : FlutterActivity() {
             ScreenShareService.stopInstance()
         }
         audioPlayer.stop()
-        synchronized(codecLock) {
-            releaseCodecLocked()
-            surfaceProducer?.release()
-            surfaceProducer = null
-        }
+        videoDecoder.quit()
+        surfaceProducer?.release()
+        surfaceProducer = null
         super.onDestroy()
     }
 }

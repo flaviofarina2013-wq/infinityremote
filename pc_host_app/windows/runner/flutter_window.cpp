@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <cstdio>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -31,6 +32,7 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), GetHandle());
 
   auto* messenger = flutter_controller_->engine()->messenger();
+  system_tools_ = std::make_unique<SystemTools>(messenger, GetHandle());
   video_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           messenger, "com.remotecontrol/video_pipeline",
@@ -42,6 +44,13 @@ bool FlutterWindow::OnCreate() {
   video_pipeline_ = std::make_unique<VideoPipeline>(
       [this](std::vector<uint8_t>&& payload, bool keyframe, int width,
              int height, int64_t pts_us) {
+        if (!video_frame_policy_.Accept(keyframe)) {
+          video_frames_dropped_++;
+          if (video_frame_policy_.ConsumeKeyframeRequest()) {
+            PostMessage(GetHandle(), kVideoBacklogMessage, 0, 0);
+          }
+          return;
+        }
         auto* pending = new PendingVideoFrame();
         pending->data = std::move(payload);
         pending->keyframe = keyframe;
@@ -50,11 +59,22 @@ bool FlutterWindow::OnCreate() {
         pending->pts_us = pts_us;
         pending->bitrate_kbps =
             video_pipeline_ ? video_pipeline_->ActiveBitrateKbps() : 0;
+        pending->stream_id = video_stream_id_.load();
         if (!PostMessage(GetHandle(), kVideoFrameMessage, 0,
                          reinterpret_cast<LPARAM>(pending))) {
+          fprintf(stderr, "[PIPE] PostMessage frame fallita (errore %lu)\n",
+                  static_cast<unsigned long>(GetLastError()));
           delete pending;
+        } else {
+          video_frames_posted_++;
+          video_frame_policy_.SetPending(video_frame_policy_.pending() + 1);
         }
       });
+
+  video_pipeline_->SetCodecFailedHandler([this](int codec) {
+    PostMessage(GetHandle(), kVideoCodecFailedMessage,
+                static_cast<WPARAM>(codec), video_stream_id_.load());
+  });
 
   video_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -70,6 +90,7 @@ bool FlutterWindow::OnCreate() {
         auto* pending = new PendingAudioFrame();
         pending->data = std::move(payload);
         pending->pts_us = pts_us;
+        pending->stream_id = audio_stream_id_.load();
         if (!PostMessage(GetHandle(), kAudioFrameMessage, 0,
                          reinterpret_cast<LPARAM>(pending))) {
           delete pending;
@@ -82,8 +103,10 @@ bool FlutterWindow::OnCreate() {
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+  // Avviata con Windows: parte nascosta, resta l'icona vicino all'orologio.
+  const bool hidden = wcsstr(GetCommandLineW(), L" --tray") != nullptr;
+  flutter_controller_->engine()->SetNextFrameCallback([this, hidden]() {
+    if (!hidden) this->Show();
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -107,6 +130,7 @@ void FlutterWindow::OnDestroy() {
   DrainPendingAudioFrames();
   video_channel_.reset();
   audio_channel_.reset();
+  system_tools_.reset();
   controller_bridge_.reset();
   host_bridge_.reset();
   if (flutter_controller_) {
@@ -150,6 +174,21 @@ void FlutterWindow::HandleVideoCall(
       }
     }
     std::string error;
+    std::wstring monitor;
+    if (args) {
+      auto it = args->find(flutter::EncodableValue("monitor"));
+      if (it != args->end()) {
+        if (const auto* s = std::get_if<std::string>(&it->second)) {
+          monitor.assign(s->begin(), s->end());
+        }
+      }
+    }
+    video_pipeline_->SetMonitor(monitor);
+    video_stream_id_.store(get_int("streamId", 0));
+    video_frame_policy_.Reset();
+    video_frames_posted_ = 0;
+    video_frames_dispatched_ = 0;
+    video_frames_dropped_ = 0;
     const bool ok = video_pipeline_->Start(
         ffmpeg, get_int("codec", 1), get_int("bitrateKbps", 8000),
         get_int("fps", 60), get_int("maxWidth", 1920),
@@ -157,17 +196,24 @@ void FlutterWindow::HandleVideoCall(
     if (ok) {
       result->Success(flutter::EncodableValue(true));
     } else {
+      video_stream_id_.store(0);
       result->Error("START_FAILED", error.empty() ? "avvio fallito" : error);
     }
     return;
   }
   if (method == "stop") {
     video_pipeline_->Stop();
+    video_stream_id_.store(0);
+    DrainPendingVideoFrames();
     result->Success(flutter::EncodableValue(true));
     return;
   }
   if (method == "isRunning") {
     result->Success(flutter::EncodableValue(video_pipeline_->running()));
+    return;
+  }
+  if (method == "hasHevcEncoder") {
+    result->Success(flutter::EncodableValue(HevcEncoderAvailable()));
     return;
   }
   if (method == "updateQueue") {
@@ -206,6 +252,21 @@ void FlutterWindow::HandleVideoCall(
     result->Success(flutter::EncodableValue(true));
     return;
   }
+  if (method == "getStats") {
+    flutter::EncodableMap map;
+    map[flutter::EncodableValue("posted")] =
+        flutter::EncodableValue(video_frames_posted_.load());
+    map[flutter::EncodableValue("dispatched")] =
+        flutter::EncodableValue(video_frames_dispatched_.load());
+    map[flutter::EncodableValue("dropped")] =
+        flutter::EncodableValue(video_frames_dropped_.load());
+    map[flutter::EncodableValue("pending")] =
+        flutter::EncodableValue(video_frame_policy_.pending());
+    map[flutter::EncodableValue("gdi")] = flutter::EncodableValue(
+        video_pipeline_ && video_pipeline_->IsGdiCapture() ? 1 : 0);
+    result->Success(flutter::EncodableValue(map));
+    return;
+  }
   result->NotImplemented();
 }
 
@@ -242,17 +303,21 @@ void FlutterWindow::HandleAudioCall(
       }
     }
     std::string error;
+    audio_stream_id_.store(get_int("streamId", 0));
     const bool ok =
         audio_pipeline_->Start(ffmpeg, get_int("bitrateKbps", 128), &error);
     if (ok) {
       result->Success(flutter::EncodableValue(true));
     } else {
+      audio_stream_id_.store(0);
       result->Error("START_FAILED", error.empty() ? "avvio fallito" : error);
     }
     return;
   }
   if (method == "stop") {
     audio_pipeline_->Stop();
+    audio_stream_id_.store(0);
+    DrainPendingAudioFrames();
     result->Success(flutter::EncodableValue(true));
     return;
   }
@@ -270,6 +335,8 @@ void FlutterWindow::DispatchAudioFrame(const PendingAudioFrame& frame) {
       flutter::EncodableValue(frame.data);
   map[flutter::EncodableValue("ptsUs")] =
       flutter::EncodableValue(frame.pts_us);
+  map[flutter::EncodableValue("streamId")] =
+      flutter::EncodableValue(frame.stream_id);
   audio_channel_->InvokeMethod(
       "onEncodedAudioFrame",
       std::make_unique<flutter::EncodableValue>(std::move(map)));
@@ -299,6 +366,8 @@ void FlutterWindow::DispatchVideoFrame(const PendingVideoFrame& frame) {
       flutter::EncodableValue(frame.pts_us);
   map[flutter::EncodableValue("bitrateKbps")] =
       flutter::EncodableValue(frame.bitrate_kbps);
+  map[flutter::EncodableValue("streamId")] =
+      flutter::EncodableValue(frame.stream_id);
   video_channel_->InvokeMethod(
       "onEncodedFrame",
       std::make_unique<flutter::EncodableValue>(std::move(map)));
@@ -311,17 +380,42 @@ void FlutterWindow::DrainPendingVideoFrames() {
     auto* pending = reinterpret_cast<PendingVideoFrame*>(msg.lParam);
     delete pending;
   }
+  video_frame_policy_.Reset();
 }
 
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (system_tools_) {
+    LRESULT handled = 0;
+    if (system_tools_->HandleMessage(message, wparam, lparam, &handled)) {
+      return handled;
+    }
+  }
   if (message == kVideoFrameMessage) {
     auto* pending = reinterpret_cast<PendingVideoFrame*>(lparam);
     if (pending) {
+      video_frame_policy_.SetPending(video_frame_policy_.pending() - 1);
+      video_frames_dispatched_++;
       DispatchVideoFrame(*pending);
       delete pending;
+    }
+    return 0;
+  }
+  if (message == kVideoBacklogMessage) {
+    if (video_pipeline_) video_pipeline_->RequestKeyframe();
+    return 0;
+  }
+  if (message == kVideoCodecFailedMessage) {
+    if (video_channel_ && static_cast<int>(lparam) == video_stream_id_.load()) {
+      flutter::EncodableMap args;
+      args[flutter::EncodableValue("codec")] =
+          flutter::EncodableValue(static_cast<int>(wparam));
+      args[flutter::EncodableValue("streamId")] =
+          flutter::EncodableValue(static_cast<int>(lparam));
+      video_channel_->InvokeMethod(
+          "onCodecFailed", std::make_unique<flutter::EncodableValue>(args));
     }
     return 0;
   }

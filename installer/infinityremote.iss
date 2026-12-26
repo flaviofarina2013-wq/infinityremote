@@ -2,7 +2,7 @@
 ; Compilare con ISCC.exe (Inno Setup 6). Definire HostDir, ServerExe e OutDir se serve.
 
 #ifndef AppVersion
-  #define AppVersion "1.9.3"
+  #define AppVersion "2.4.0"
 #endif
 #ifndef HostDir
   #define HostDir "..\pc_host_app\build\windows\x64\runner\Release"
@@ -35,6 +35,7 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
 DisableDirPage=auto
+UsedUserAreasWarning=no
 
 [Languages]
 Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
@@ -46,6 +47,10 @@ Name: "externalnet"; Description: "Consenti accesso da reti pubbliche o VPN (pro
 [Files]
 Source: "{#HostDir}\*"; DestDir: "{app}"; Excludes: "AVVIA_HOST.bat"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ServerExe}"; DestDir: "{app}\server"; Flags: ignoreversion
+
+[Registry]
+; L'avvio con Windows lo decide l'app; disinstallando non deve restare.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "InfinityRemote"; Flags: uninsdeletevalue dontcreatekey
 
 [Dirs]
 Name: "{commonappdata}\InfinityRemote"; Permissions: users-modify

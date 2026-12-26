@@ -1,13 +1,15 @@
 name: pc_host_app
 description: "App Flutter PC Host per InfinityRemote KCP con codec VP9 e AV1"
 publish_to: 'none'
-version: 1.2.2+5
+version: 2.4.0+2400
 
 environment:
   sdk: ^3.12.2
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   cupertino_icons: ^1.0.8
   crypto: ^3.0.3

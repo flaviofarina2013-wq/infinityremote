@@ -30,7 +30,7 @@ void main() {
     for (int i = 0; i < data.length; i++) {
       data[i] = (i * 31 + 7) & 0xFF;
     }
-    expect(kcp.send(data, fec: true), isTrue);
+    expect(kcp.send(data, fec: true), KcpSendResult.accepted);
     kcp.flush();
 
     final pushes = <int, Uint8List>{};
@@ -104,7 +104,7 @@ void main() {
     host.fecGroupSize = 8;
 
     expect(payload.length ~/ mss, greaterThan(200));
-    expect(host.send(payload, keyframe: true, fec: true), isTrue);
+    expect(host.send(payload, keyframe: true, fec: true), KcpSendResult.accepted);
     final deadline = DateTime.now().add(const Duration(seconds: 5));
     while (received.isEmpty && DateTime.now().isBefore(deadline)) {
       host.flush();
@@ -132,7 +132,7 @@ void main() {
     );
     kcp.setSendBudget(8000000);
     final data = Uint8List((1200 - KcpSession.headerSize) * 10);
-    expect(kcp.send(data, fec: true), isTrue);
+    expect(kcp.send(data, fec: true), KcpSendResult.accepted);
     kcp.flush();
     final hasFec = packets.any(
       (p) => p.length > 4 && p[4] == KcpSession.cmdFec,

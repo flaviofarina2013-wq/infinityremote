@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Permite que o PC envie toques, deslizes e texto para este telemóvel quando funciona como host.</string>
+    <string name="screen_share_channel_name">Partilha de ecrã</string>
+    <string name="screen_share_channel_description">Mostrada enquanto o telemóvel pode ser controlado remotamente</string>
+    <string name="screen_share_active">Partilha de ecrã ativa</string>
+</resources>

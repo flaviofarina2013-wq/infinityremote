@@ -79,6 +79,24 @@ class NativeHostBridge {
     }
   }
 
+  /// Rilascia tasti e pulsanti del mouse ancora premuti sul PC controllato.
+  Future<void> releaseInput() async {
+    try {
+      await _channel.invokeMethod('releaseInput');
+    } on PlatformException {
+      // Ignora errori transitori
+    } on MissingPluginException {
+      // Piattaforma senza bridge nativo
+    }
+  }
+
+  /// Schermo su cui portare il mouse remoto (vuoto = principale).
+  Future<void> setMonitor(String name) async {
+    try {
+      await _channel.invokeMethod('setMonitor', {'name': name});
+    } catch (_) {}
+  }
+
   Future<String> getClipboard() async {
     try {
       return await _channel.invokeMethod<String>('getClipboard') ?? '';

@@ -26,6 +26,11 @@ class RvProtocol {
   static const int opDiscoverReq = 0x12;
   static const int opDiscoverAck = 0x13;
 
+  // Facoltativi: un server vecchio non li conosce e non risponde.
+  static const int opPresenceReq = 0x14;
+  static const int opPresenceAck = 0x15;
+  static const int maxPresenceIds = 64;
+
   // Device Types
   static const int devicePcHost = 0x01;
   static const int deviceMobileController = 0x02;
@@ -39,6 +44,7 @@ class RvProtocol {
   static const int errUnauthorized = 3;
   static const int errSelfConnect = 4;
   static const int errUpdateRequired = 5;
+  static const int errBusy = 6;
 
   // Punch Roles
   static const int roleHost = 0x01;
@@ -46,6 +52,9 @@ class RvProtocol {
 
   // Application Messages inside KCP
   static const int msgVideoFrame = 0x20;
+  /// Intestazione del messaggio VideoFrame (0x20): tipo, codec, keyframe,
+  /// larghezza, altezza, frameSeq e ptsUs.
+  static const int videoFrameHeaderSize = 19;
   static const int msgInputEvent = 0x21;
   static const int msgStreamControl = 0x22;
   static const int msgClipboardSync = 0x23;
@@ -81,6 +90,12 @@ class RvProtocol {
   static const int ctrlSetCodecVp9 = 0x02;
   static const int ctrlSetCodecAv1 = 0x03;
   static const int ctrlSetCodecH264 = 0x06;
+
+  /// Valore di [ctrlSetCodecH264] quando il codec è "Auto" e il controller sa
+  /// decodificare bene anche H.265: l'host usa H.265 se ha l'encoder hardware
+  /// (stessa qualità con circa un terzo di banda in meno). Gli host vecchi
+  /// ignorano il valore e restano su H.264.
+  static const int codecHintHevcOk = 1;
   static const int ctrlSetCodecH265 = 0x07;
   static const int ctrlSetTargetBitrateKbps = 0x04;
   static const int ctrlSetTargetFps = 0x05;
@@ -89,6 +104,10 @@ class RvProtocol {
   static const int ctrlSetFecGroup = 0x08;
   /// Il decoder del telefono non tiene il passo: `value` = FPS suggeriti.
   static const int ctrlDecoderBusy = 0x09;
+  /// Risoluzione massima richiesta dal controller: `value` = altezza
+  /// (1080, 720, 480 o 360). Il PC riavvia la pipeline a quella dimensione.
+  static const int ctrlSetMaxResolution = 0x0A;
+  static const int ctrlSetAudioEnabled = 0x0B; // 0 = spento, 1 = acceso.
 
   static bool isRvPacket(Uint8List data) {
     return data.length >= 4 &&
@@ -220,14 +239,16 @@ class RvProtocol {
     return bd.buffer.asUint8List();
   }
 
-  /// 0x05 ConnectReq: [source_id:4][target_id:4][token:16][pass_hash:32].
+  /// 0x05 ConnectReq v2: [source_id:4][target_id:4][token:16][pass_hash:32]
+  /// [attempt_id:4] (60B payload -> 64B tot).
   static Uint8List encodeConnectReq({
     required int sourceId,
     required int targetId,
     required Uint8List token16,
     required Uint8List passHash32,
+    required int attemptId,
   }) {
-    final out = Uint8List(4 + 56);
+    final out = Uint8List(4 + 60);
     final bd = ByteData.sublistView(out);
     bd.setUint8(0, magic0);
     bd.setUint8(1, magic1);
@@ -237,7 +258,68 @@ class RvProtocol {
     bd.setUint32(8, targetId, Endian.big);
     out.setRange(12, 28, token16);
     out.setRange(28, 60, passHash32);
+    bd.setUint32(60, attemptId, Endian.big);
     return out;
+  }
+
+  /// 0x14 PresenceReq: [source_id:4][token:16][n:1][device_id:4]*n
+  static Uint8List encodePresenceReq({
+    required int sourceId,
+    required Uint8List token16,
+    required List<int> ids,
+  }) {
+    assert(ids.isNotEmpty && ids.length <= maxPresenceIds);
+    final out = Uint8List(25 + ids.length * 4);
+    final bd = ByteData.sublistView(out);
+    bd.setUint8(0, magic0);
+    bd.setUint8(1, magic1);
+    bd.setUint8(2, version);
+    bd.setUint8(3, opPresenceReq);
+    bd.setUint32(4, sourceId, Endian.big);
+    out.setRange(8, 24, token16);
+    bd.setUint8(24, ids.length);
+    for (final (i, id) in ids.indexed) {
+      bd.setUint32(25 + i * 4, id, Endian.big);
+    }
+    return out;
+  }
+
+  /// 0x07 ConnectErr v2: magic+versione+op (4) + target_id BE@4 +
+  /// codice@8 + attempt_id BE@9 (13 byte totali).
+  static Uint8List encodeConnectErr({
+    required int targetId,
+    required int errorCode,
+    required int attemptId,
+  }) {
+    final bd = ByteData(13);
+    bd.setUint8(0, magic0);
+    bd.setUint8(1, magic1);
+    bd.setUint8(2, version);
+    bd.setUint8(3, opConnectErr);
+    bd.setUint32(4, targetId, Endian.big);
+    bd.setUint8(8, errorCode);
+    bd.setUint32(9, attemptId, Endian.big);
+    return bd.buffer.asUint8List();
+  }
+
+  /// 0x09 RelayOpenAck v2: peer BE@4, conv BE@8, session BE@12,
+  /// status@16 (17 byte totali).
+  static Uint8List encodeRelayOpenAck({
+    required int peerId,
+    required int convId,
+    required int sessionId,
+    required int status,
+  }) {
+    final bd = ByteData(17);
+    bd.setUint8(0, magic0);
+    bd.setUint8(1, magic1);
+    bd.setUint8(2, version);
+    bd.setUint8(3, opRelayOpenAck);
+    bd.setUint32(4, peerId, Endian.big);
+    bd.setUint32(8, convId, Endian.big);
+    bd.setUint32(12, sessionId, Endian.big);
+    bd.setUint8(16, status);
+    return bd.buffer.asUint8List();
   }
 
   /// 0x21 InputEvent: [0]=0x21, [1]=kind, [2..4]=x_norm, [4..6]=y_norm,
@@ -291,7 +373,9 @@ class RvProtocol {
 
   /// Parsing messaggio 0x20 VideoFrame.
   static VideoFramePacket? parseVideoFrame(Uint8List msg) {
-    if (msg.length < 19 || msg[0] != msgVideoFrame) return null;
+    if (msg.length < videoFrameHeaderSize || msg[0] != msgVideoFrame) {
+      return null;
+    }
     final bd = ByteData.sublistView(msg);
     return VideoFramePacket(
       codec: bd.getUint8(1),
@@ -300,7 +384,7 @@ class RvProtocol {
       height: bd.getUint16(5, Endian.big),
       frameSeq: bd.getUint32(7, Endian.big),
       ptsUs: bd.getUint64(11, Endian.big),
-      payload: Uint8List.sublistView(msg, 19),
+      payload: Uint8List.sublistView(msg, videoFrameHeaderSize),
     );
   }
 
@@ -334,7 +418,7 @@ class RvProtocol {
     required int ptsUs,
     required Uint8List payload,
   }) {
-    final out = Uint8List(19 + payload.length);
+    final out = Uint8List(videoFrameHeaderSize + payload.length);
     final bd = ByteData.sublistView(out);
     bd.setUint8(0, msgVideoFrame);
     bd.setUint8(1, codec);
@@ -343,7 +427,7 @@ class RvProtocol {
     bd.setUint16(5, height, Endian.big);
     bd.setUint32(7, frameSeq, Endian.big);
     bd.setUint64(11, ptsUs, Endian.big);
-    out.setRange(19, out.length, payload);
+    out.setRange(videoFrameHeaderSize, out.length, payload);
     return out;
   }
 
@@ -406,6 +490,7 @@ class RvProtocol {
           publicIp: _bytesToIpv4(data, 8),
           publicPort: bd.getUint16(12, Endian.big),
           status: bd.getUint8(14),
+          instanceId: data.length >= 23 ? bd.getUint64(15, Endian.big) : 0,
         );
 
       case opHeartbeatPong:
@@ -417,7 +502,8 @@ class RvProtocol {
 
       case opPunchInit:
         // v1: [peer_id:4][peer_pub:6][peer_lan:6][conv_id:4][role:1]
-        // v2: come v1 + [session_id:4] prima di role (25B payload)
+        // v2: come v1 + [session_id:4] prima di role (25B payload, 29B tot)
+        // v2 con attempt_id: + [attempt_id:4] in coda (29B payload, 33B tot)
         if (data.length < (legacy ? 25 : 29)) return null;
         return PunchInitPacket(
           peerId: bd.getUint32(4, Endian.big),
@@ -428,6 +514,10 @@ class RvProtocol {
           convId: bd.getUint32(20, Endian.big),
           sessionId: legacy ? 0 : bd.getUint32(24, Endian.big),
           role: bd.getUint8(legacy ? 24 : 28),
+          attemptId:
+              (!legacy && data.length >= 33)
+                  ? bd.getUint32(29, Endian.big)
+                  : 0,
         );
 
       case opRelayOpenAck:
@@ -467,11 +557,23 @@ class RvProtocol {
         return ConnectErrPacket(
           targetId: bd.getUint32(4, Endian.big),
           errorCode: bd.getUint8(8),
+          attemptId:
+              (!legacy && data.length >= 13)
+                  ? bd.getUint32(9, Endian.big)
+                  : 0,
         );
 
       case opDiscoverAck:
         if (data.length < 6) return null;
         return DiscoverAckPacket(serverPort: bd.getUint16(4, Endian.big));
+
+      case opPresenceAck:
+        // [n:1] poi n volte [device_id:4][stato:1]
+        if (data.length < 5 || data.length < 5 + data[4] * 5) return null;
+        return PresenceAckPacket({
+          for (var i = 0; i < data[4]; i++)
+            bd.getUint32(5 + i * 5, Endian.big): data[9 + i * 5],
+        });
 
       default:
         return null;
@@ -486,12 +588,14 @@ class RegisterAckPacket extends RvParsedPacket {
   final InternetAddress publicIp;
   final int publicPort;
   final int status;
+  final int instanceId;
 
   RegisterAckPacket({
     required this.assignedId,
     required this.publicIp,
     required this.publicPort,
     required this.status,
+    this.instanceId = 0,
   });
 }
 
@@ -511,6 +615,7 @@ class PunchInitPacket extends RvParsedPacket {
   final int convId;
   final int sessionId;
   final int role;
+  final int attemptId;
 
   PunchInitPacket({
     required this.peerId,
@@ -521,6 +626,7 @@ class PunchInitPacket extends RvParsedPacket {
     required this.convId,
     required this.sessionId,
     required this.role,
+    this.attemptId = 0,
   });
 }
 
@@ -567,14 +673,26 @@ class DisconnectNotifyPacket extends RvParsedPacket {
 class ConnectErrPacket extends RvParsedPacket {
   final int targetId;
   final int errorCode;
+  final int attemptId;
 
-  ConnectErrPacket({required this.targetId, required this.errorCode});
+  ConnectErrPacket({
+    required this.targetId,
+    required this.errorCode,
+    this.attemptId = 0,
+  });
 }
 
 class DiscoverAckPacket extends RvParsedPacket {
   final int serverPort;
 
   DiscoverAckPacket({required this.serverPort});
+}
+
+/// Stato dei dispositivi chiesti: 0 spento, 1 acceso, 2 in una sessione.
+class PresenceAckPacket extends RvParsedPacket {
+  final Map<int, int> states;
+
+  PresenceAckPacket(this.states);
 }
 
 class VideoFramePacket {

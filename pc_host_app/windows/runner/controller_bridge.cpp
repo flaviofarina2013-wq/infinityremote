@@ -1,5 +1,8 @@
 #include "controller_bridge.h"
 
+#include "system_tools.h"
+#include "video_decoder_args.h"
+
 #include <d3d11.h>
 #include <dxgi.h>
 #include <windowsx.h>
@@ -129,50 +132,6 @@ void FillRoundedRect(HDC hdc, const RECT& r, int radius, COLORREF fill,
   DeleteObject(br);
 }
 
-// Header IVF (32 byte) per i codec VP9/AV1: il protocollo trasporta i frame
-// IVF senza intestazione, ffmpeg invece vuole un contenitore IVF su pipe.
-std::vector<uint8_t> MakeIvfHeader(int codec, int width, int height) {
-  std::vector<uint8_t> h(32, 0);
-  h[0] = 'D';
-  h[1] = 'K';
-  h[2] = 'I';
-  h[3] = 'F';
-  h[6] = 32;  // header size = 32 (LE)
-  if (codec == 1) {  // VP9
-    h[8] = 'V';
-    h[9] = 'P';
-    h[10] = '9';
-    h[11] = '0';
-  } else {  // AV1
-    h[8] = 'A';
-    h[9] = 'V';
-    h[10] = '0';
-    h[11] = '1';
-  }
-  h[12] = static_cast<uint8_t>(width & 0xFF);
-  h[13] = static_cast<uint8_t>((width >> 8) & 0xFF);
-  h[14] = static_cast<uint8_t>(height & 0xFF);
-  h[15] = static_cast<uint8_t>((height >> 8) & 0xFF);
-  // timebase: 1 / 1.000.000 (timestamp in microsecondi)
-  h[16] = 0x40;
-  h[17] = 0x42;
-  h[18] = 0x0F;
-  h[19] = 0x00;
-  h[20] = 0x01;
-  return h;
-}
-
-void AppendIvfFrameHeader(std::vector<uint8_t>& out, uint32_t size,
-                          uint64_t pts_us) {
-  out.push_back(static_cast<uint8_t>(size & 0xFF));
-  out.push_back(static_cast<uint8_t>((size >> 8) & 0xFF));
-  out.push_back(static_cast<uint8_t>((size >> 16) & 0xFF));
-  out.push_back(static_cast<uint8_t>((size >> 24) & 0xFF));
-  for (int i = 0; i < 8; ++i) {
-    out.push_back(static_cast<uint8_t>((pts_us >> (i * 8)) & 0xFF));
-  }
-}
-
 void CloseProcessHandles(PROCESS_INFORMATION* proc) {
   if (proc->hProcess) {
     CloseHandle(proc->hProcess);
@@ -188,7 +147,8 @@ void CloseProcessHandles(PROCESS_INFORMATION* proc) {
 
 bool SpawnFfmpeg(const std::string& ffmpeg_path, const std::wstring& args,
                  HANDLE* stdin_w, HANDLE* stdout_r, DWORD stdin_buffer,
-                 PROCESS_INFORMATION* proc, std::string* error) {
+                 DWORD stdout_buffer, PROCESS_INFORMATION* proc,
+                 std::string* error) {
   if (ffmpeg_path.empty()) {
     if (error) *error = "ffmpeg non trovato";
     return false;
@@ -204,7 +164,7 @@ bool SpawnFfmpeg(const std::string& ffmpeg_path, const std::wstring& args,
     return false;
   }
   SetHandleInformation(*stdin_w, HANDLE_FLAG_INHERIT, 0);
-  if (!CreatePipe(stdout_r, &out_w, &sa, 0)) {
+  if (!CreatePipe(stdout_r, &out_w, &sa, stdout_buffer)) {
     CloseHandle(in_r);
     CloseHandle(*stdin_w);
     *stdin_w = nullptr;
@@ -246,7 +206,7 @@ bool SpawnFfmpeg(const std::string& ffmpeg_path, const std::wstring& args,
 
 // Vero se il PC ha una GPU vera (NVIDIA, Intel o AMD): il decoder FFmpeg può
 // usare D3D11VA. Nelle VM senza GPU si resta sul decoder software.
-bool HasHardwareVideoAdapter() {
+bool DetectHardwareVideoAdapter() {
   ID3D11Device* device = nullptr;
   ID3D11DeviceContext* context = nullptr;
   D3D_FEATURE_LEVEL level{};
@@ -293,6 +253,12 @@ bool HasHardwareVideoAdapter() {
   return ok;
 }
 
+// Creare un device D3D costa decine di ms: una volta per processo basta.
+bool HasHardwareVideoAdapter() {
+  static const bool value = DetectHardwareVideoAdapter();
+  return value;
+}
+
 }  // namespace
 
 ControllerBridge::ControllerBridge(flutter::BinaryMessenger* messenger,
@@ -322,8 +288,15 @@ void ControllerBridge::HandleMethodCall(
 
   if (method == "startSession") {
     const std::string ffmpeg = args ? GetStringArg(*args, "ffmpegPath") : "";
+    if (args) SetLabels(*args);
     StartSession(ffmpeg);
     result->Success(flutter::EncodableValue(session_active_.load()));
+    return;
+  }
+
+  if (method == "hasHevcDecoder") {
+    result->Success(flutter::EncodableValue(HasHardwareVideoAdapter() &&
+                                            HevcDecoderAvailable()));
     return;
   }
 
@@ -341,12 +314,12 @@ void ControllerBridge::HandleMethodCall(
 
   if (method == "pushVideoFrame") {
     if (!args || !session_active_.load()) {
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(std::string("decoderInactive")));
       return;
     }
     const auto* bytes = GetBytesArg(*args, "bytes");
     if (!bytes || bytes->empty()) {
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(std::string("error")));
       return;
     }
     const int codec = GetIntArg(*args, "codec", 3);
@@ -363,22 +336,56 @@ void ControllerBridge::HandleMethodCall(
       }
     }
     if (width <= 0 || height <= 0) {
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(std::string("error")));
       return;
     }
 
     std::lock_guard<std::mutex> vlock(video_mutex_);
+    // Un codec senza decoder in Windows (estensione AV1/VP9/HEVC assente) non
+    // toglie la GPU agli altri.
+    if (gpu_view_ && gpu_view_->failed() && video_codec_ > 0 &&
+        video_codec_ != 3) {
+      fprintf(stderr, "[CTRL] codec %d: uso FFmpeg\n", video_codec_);
+      gpu_failed_codecs_ |= 1u << video_codec_;
+      gpu_view_.reset();
+    }
+    if (codec >= 1 && codec <= 4 && (gpu_failed_codecs_ & (1u << codec)) == 0) {
+      if (GpuVideoView* view = EnsureGpuView()) {
+        std::string outcome = "error";
+        switch (view->Push(bytes->data(), bytes->size(),
+                           static_cast<VideoCodec>(codec), is_keyframe, width,
+                           height, pts_us)) {
+          case GpuVideoView::PushResult::kAccepted:
+            outcome = "accepted";
+            break;
+          case GpuVideoView::PushResult::kNeedKeyframe:
+          case GpuVideoView::PushResult::kFailed:
+            outcome = "needIdr";
+            break;
+          case GpuVideoView::PushResult::kQueueFull:
+            outcome = "queueFull";
+            break;
+        }
+        video_codec_ = codec;
+        video_w_ = width;
+        video_h_ = height;
+        result->Success(flutter::EncodableValue(outcome));
+        return;
+      }
+    } else if (gpu_view_) {
+      gpu_view_.reset();
+    }
     if (!video_running_ || codec != video_codec_ || width != video_w_ ||
         height != video_h_) {
       // Un decoder nuovo si avvia solo da un keyframe: con un P-frame FFmpeg
       // non trova i parametri del flusso, esce subito e verrebbe riavviato a
       // ogni frame (nero/sfarfallio e processi ffmpeg a raffica).
       if (!is_keyframe) {
-        result->Success(flutter::EncodableValue(false));
+        result->Success(flutter::EncodableValue(std::string("needIdr")));
         return;
       }
       if (!StartVideoDecoder(codec, width, height)) {
-        result->Success(flutter::EncodableValue(false));
+        result->Success(flutter::EncodableValue(std::string("error")));
         return;
       }
     }
@@ -386,29 +393,55 @@ void ControllerBridge::HandleMethodCall(
     const bool ivf = (codec == 1 || codec == 2);
     job.reserve(bytes->size() + (ivf ? 12 : 0));
     if (ivf) {
-      AppendIvfFrameHeader(job, static_cast<uint32_t>(bytes->size()),
-                           static_cast<uint64_t>(pts_us));
+      video_queue::AppendIvfFrameHeader(
+          job, static_cast<uint32_t>(bytes->size()),
+          static_cast<uint64_t>(pts_us));
     }
     job.insert(job.end(), bytes->begin(), bytes->end());
-    constexpr size_t kMaxVideoQueueBytes = 8 * 1024 * 1024;
+    video_decoder::AppendFrameEnd(job, codec);
     {
       std::lock_guard<std::mutex> qlock(video_queue_mutex_);
-      if (video_queue_bytes_ + job.size() > kMaxVideoQueueBytes) {
-        if (!is_keyframe) {
-          // Encoder/decoder bloccato: non accumulare memoria. Dart chiede un
-          // keyframe e il flusso riparte pulito.
-          result->Success(flutter::EncodableValue(false));
-          return;
-        }
-        // Il keyframe ricomincia il flusso: si scarta l'arretrato vecchio.
-        video_queue_.clear();
-        video_queue_bytes_ = 0;
+      if (!video_queue_.Push(std::move(job), is_keyframe)) {
+        // Encoder/decoder bloccato: non accumulare memoria. Dart chiede un
+        // keyframe e il flusso riparte pulito.
+        result->Success(flutter::EncodableValue(std::string("queueFull")));
+        return;
       }
-      video_queue_bytes_ += job.size();
-      video_queue_.push_back(std::move(job));
     }
     video_queue_cv_.notify_one();
-    result->Success(flutter::EncodableValue(true));
+    result->Success(flutter::EncodableValue(std::string("accepted")));
+    return;
+  }
+
+  if (method == "restartDecoder") {
+    std::lock_guard<std::mutex> vlock(video_mutex_);
+    if (!session_active_.load() || video_codec_ <= 0 || video_w_ <= 0 ||
+        video_h_ <= 0) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    if (gpu_view_ && !gpu_view_->failed()) {
+      gpu_view_->ResetDecoder();
+      result->Success(flutter::EncodableValue(true));
+      return;
+    }
+    const bool ok = StartVideoDecoder(video_codec_, video_w_, video_h_);
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  if (method == "useSoftwareDecoder") {
+    std::lock_guard<std::mutex> vlock(video_mutex_);
+    if (!session_active_.load() || video_codec_ <= 0 || video_w_ <= 0 ||
+        video_h_ <= 0) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    video_hw_disabled_ = true;
+    gpu_view_disabled_ = true;
+    gpu_view_.reset();
+    const bool ok = StartVideoDecoder(video_codec_, video_w_, video_h_);
+    result->Success(flutter::EncodableValue(ok));
     return;
   }
 
@@ -439,8 +472,14 @@ void ControllerBridge::HandleMethodCall(
 
   if (method == "getStats") {
     flutter::EncodableMap map;
-    map[flutter::EncodableValue("decoded")] = flutter::EncodableValue(
-        static_cast<int64_t>(decoded_frames_.load()));
+    std::lock_guard<std::mutex> vlock(video_mutex_);
+    const bool gpu = gpu_view_ && !gpu_view_->failed();
+    map[flutter::EncodableValue("decoded")] =
+        flutter::EncodableValue(static_cast<int64_t>(
+            gpu ? gpu_view_->decoded() : decoded_frames_.load()));
+    map[flutter::EncodableValue("presented")] =
+        flutter::EncodableValue(static_cast<int64_t>(
+            gpu ? gpu_view_->presented() : presented_frames_.load()));
     map[flutter::EncodableValue("width")] =
         flutter::EncodableValue(frame_w_.load());
     map[flutter::EncodableValue("height")] =
@@ -450,8 +489,47 @@ void ControllerBridge::HandleMethodCall(
     // "active" = sessione E decoder video in funzione: se ffmpeg esce, Dart
     // se ne accorge e chiede un keyframe per riavviarlo.
     map[flutter::EncodableValue("active")] = flutter::EncodableValue(
-        session_active_.load() && video_running_.load());
+        session_active_.load() && (gpu || video_running_.load()));
     result->Success(flutter::EncodableValue(std::move(map)));
+    return;
+  }
+
+  if (method == "setPanel") {
+    panel_width_ = args ? GetIntArg(*args, "width", 0) : 0;
+    ReleaseKeysAndButtons();
+    LayoutOverlay();
+    if (panel_width_ == 0) {
+      FocusOverlay();
+    } else {
+      FocusFlutter();
+    }
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "focusPanel") {
+    if (panel_width_ != 0) FocusFlutter();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "snapshot") {
+    std::vector<uint8_t> bgra;
+    int width = 0;
+    int height = 0;
+    const std::wstring path =
+        args ? Utf8ToWstring(GetStringArg(*args, "path")) : L"";
+    if (path.empty() || !Snapshot(&bgra, &width, &height)) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    result->Success(flutter::EncodableValue(true));
+    // La compressione PNG dura decine di millisecondi: fuori da questo thread.
+    std::thread([path, bgra = std::move(bgra), width, height] {
+      if (!SavePng(path, bgra, width, height)) {
+        fprintf(stderr, "[CTRL] foto dello schermo non salvata\n");
+      }
+    }).detach();
     return;
   }
 
@@ -488,7 +566,14 @@ void ControllerBridge::StartSession(const std::string& ffmpeg_path) {
   }
   ffmpeg_path_ = ffmpeg_path;
   session_active_ = true;
+  if (!timer_raised_) {
+    // Con la risoluzione predefinita (15,6 ms) i timer di Dart confermano i
+    // pacchetti in ritardo e l'host rallenta: qui servono ~1 ms.
+    timeBeginPeriod(1);
+    timer_raised_ = true;
+  }
   decoded_frames_ = 0;
+  presented_frames_ = 0;
   // Ogni nuova sessione riparte con la barra in alto visibile.
   bar_visible_ = true;
   settings_open_ = false;
@@ -496,7 +581,7 @@ void ControllerBridge::StartSession(const std::string& ffmpeg_path) {
   bar_swallow_up_ = false;
   {
     std::lock_guard<std::mutex> lock(hud_mutex_);
-    hud_badge_ = L"CONNESSIONE...";
+    hud_badge_ = label_connecting_;
     hud_codec_.clear();
     hud_level_ = 2;
     hud_fps_ = 0;
@@ -506,6 +591,16 @@ void ControllerBridge::StartSession(const std::string& ffmpeg_path) {
     hud_drop_ = 0;
   }
   CreateOverlay();
+  {
+    // Device e decoder si aprono in un thread a parte mentre la connessione è
+    // in corso: al primo keyframe è tutto pronto.
+    std::lock_guard<std::mutex> lock(video_mutex_);
+    if (gpu_view_ && gpu_view_->failed()) gpu_view_.reset();
+    if (GpuVideoView* view = EnsureGpuView()) {
+      view->ResetDecoder();
+      view->ResetCounters();
+    }
+  }
   if (!reuse) {
     std::lock_guard<std::mutex> lock(audio_mutex_);
     StartAudioDecoder();
@@ -526,28 +621,69 @@ void ControllerBridge::StopSession() {
   }
   {
     std::lock_guard<std::mutex> lock(video_mutex_);
+    gpu_view_.reset();
     StopVideoDecoder(true);
+  }
+  if (timer_raised_) {
+    timeEndPeriod(1);
+    timer_raised_ = false;
   }
   // Nasconde l'overlay invece di distruggerlo: niente sfarfallio alla
   // riconnessione, e l'ultimo frame resta pronto dietro la UI.
   if (overlay_ && IsWindow(overlay_)) {
     ShowWindow(overlay_, SW_HIDE);
   }
-  if (parent_) {
-    HWND child = GetWindow(parent_, GW_CHILD);
-    while (child) {
-      if (child != overlay_ && IsWindowVisible(child)) {
-        SetFocus(child);
-        break;
-      }
-      child = GetWindow(child, GW_HWNDNEXT);
+  panel_width_ = 0;
+  FocusFlutter();
+}
+
+void ControllerBridge::FocusFlutter() {
+  if (!parent_) return;
+  for (HWND child = GetWindow(parent_, GW_CHILD); child;
+       child = GetWindow(child, GW_HWNDNEXT)) {
+    if (child != overlay_ && IsWindowVisible(child)) {
+      SetFocus(child);
+      return;
     }
   }
+}
+
+bool ControllerBridge::Snapshot(std::vector<uint8_t>* bgra, int* width,
+                                int* height) {
+  {
+    std::lock_guard<std::mutex> lock(video_mutex_);
+    if (gpu_view_ && !gpu_view_->failed()) {
+      return gpu_view_->Snapshot(bgra, width, height);
+    }
+  }
+  std::lock_guard<std::mutex> lock(frame_mutex_);
+  if (!has_frame_ || latest_frame_.empty()) return false;
+  *bgra = latest_frame_;
+  *width = frame_w_.load();
+  *height = frame_h_.load();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
 // Barra in alto
 // ---------------------------------------------------------------------------
+
+void ControllerBridge::SetLabels(const flutter::EncodableMap& args) {
+  const auto it = args.find(flutter::EncodableValue("labels"));
+  if (it == args.end()) return;
+  const auto* labels = std::get_if<flutter::EncodableMap>(&it->second);
+  if (!labels) return;
+  const auto apply = [labels](const char* key, std::wstring& target) {
+    const std::string text = GetStringArg(*labels, key);
+    if (!text.empty()) target = Utf8ToWstring(text);
+  };
+  apply("connecting", label_connecting_);
+  apply("close", label_close_);
+  apply("latency", label_latency_);
+  apply("tools", label_tools_);
+  apply("closeSession", label_close_session_);
+  apply("waiting", label_waiting_);
+}
 
 void ControllerBridge::SetHud(const flutter::EncodableMap& args) {
   {
@@ -562,6 +698,7 @@ void ControllerBridge::SetHud(const flutter::EncodableMap& args) {
     hud_bitrate_mbps_ = GetDoubleArg(args, "bitrateMbps", 0);
     hud_latency_ms_ = GetDoubleArg(args, "latencyMs", 0);
     hud_drop_ = GetDoubleArg(args, "droppedFps", 0);
+    hud_alert_ = GetIntArg(args, "alert", 0) != 0;
     hud_target_fps_ = GetIntArg(args, "targetFps", 60);
     hud_target_kbps_ = GetIntArg(args, "targetKbps", 8000);
   }
@@ -599,13 +736,13 @@ ControllerBridge::BarLayout ControllerBridge::ComputeBarLayout(HDC hdc, int cw,
     drop = hud_drop_;
   }
   std::wstring badge_text = badge;
-  if (!codec.empty()) badge_text += L" · " + codec;
+  if (!codec.empty()) badge_text += L" \u00B7 " + codec;
   wchar_t stats[160];
   if (hud_expanded_) {
-    swprintf_s(stats, L"%.1f Mbps · RX %.0f/s · drop %.0f/s · %.0f ms", mbps,
+    swprintf_s(stats, L"%.1f Mbps \u00B7 RX %.0f/s \u00B7 drop %.0f/s \u00B7 %.0f ms", mbps,
                fps, drop, rtt);
   } else {
-    swprintf_s(stats, L"%.0f fps · %.0f ms", fps, rtt);
+    swprintf_s(stats, L"%.0f fps \u00B7 %.0f ms", fps, rtt);
   }
   const int top = 10;
   const int bar_h = 44;
@@ -614,7 +751,7 @@ ControllerBridge::BarLayout ControllerBridge::ComputeBarLayout(HDC hdc, int cw,
   const int gap = 4;
   const int cy = top + bar_h / 2;
   BarFonts f = CreateBarFonts();
-  SIZE chip_sz{}, stats_sz{}, close_sz{};
+  SIZE chip_sz{}, stats_sz{}, close_sz{}, tools_sz{};
   HGDIOBJ old = SelectObject(hdc, f.chip);
   GetTextExtentPoint32W(hdc, badge_text.c_str(),
                         static_cast<int>(badge_text.size()), &chip_sz);
@@ -622,14 +759,18 @@ ControllerBridge::BarLayout ControllerBridge::ComputeBarLayout(HDC hdc, int cw,
   GetTextExtentPoint32W(hdc, stats, static_cast<int>(wcslen(stats)),
                         &stats_sz);
   SelectObject(hdc, f.btn);
-  GetTextExtentPoint32W(hdc, L"Chiudi", 6, &close_sz);
+  GetTextExtentPoint32W(hdc, label_close_.c_str(),
+                        static_cast<int>(label_close_.size()), &close_sz);
+  GetTextExtentPoint32W(hdc, label_tools_.c_str(),
+                        static_cast<int>(label_tools_.size()), &tools_sz);
   SelectObject(hdc, old);
   DeleteBarFonts(f);
 
   const int chip_w = 10 + 8 + 6 + chip_sz.cx + 10;
   const int close_w = (std::max)(60, static_cast<int>(close_sz.cx) + 24);
-  int total = pad + chip_w + 10 + stats_sz.cx + 8 + btn + gap + btn + gap +
-              close_w + pad;
+  const int tools_w = (std::max)(60, static_cast<int>(tools_sz.cx) + 24);
+  int total = pad + chip_w + 10 + stats_sz.cx + 8 + tools_w + gap + btn + gap +
+              btn + gap + close_w + pad;
   const int max_total = (std::max)(240, cw - 20);
   if (total > max_total) total = max_total;
   const int left = (std::max)(10, (cw - total) / 2);
@@ -645,8 +786,10 @@ ControllerBridge::BarLayout ControllerBridge::ComputeBarLayout(HDC hdc, int cw,
   L.btn_settings =
       RECT{L.btn_hide.left - gap - btn, cy - 16, L.btn_hide.left - gap,
            cy + 16};
+  L.btn_tools = RECT{L.btn_settings.left - gap - tools_w, cy - 16,
+                     L.btn_settings.left - gap, cy + 16};
   L.stats = RECT{L.chip.right + 10, top,
-                 (std::max)(L.chip.right + 10, L.btn_settings.left - 8),
+                 (std::max)(L.chip.right + 10, L.btn_tools.left - 8),
                  top + bar_h};
   if (settings_open_) {
     L.panel_open = true;
@@ -690,6 +833,13 @@ bool ControllerBridge::HandleBarClick(int x, int y) {
       if (channel_) channel_->InvokeMethod("onDisconnectRequested", nullptr);
       return true;
     }
+    if (PtInRect(&L.btn_tools, pt)) {
+      ReleaseKeysAndButtons();
+      settings_open_ = false;
+      InvalidateOverlay();
+      if (channel_) channel_->InvokeMethod("onToolsRequested", nullptr);
+      return true;
+    }
     if (PtInRect(&L.btn_settings, pt)) {
       settings_open_ = !settings_open_;
     } else if (PtInRect(&L.btn_hide, pt)) {
@@ -731,6 +881,119 @@ bool ControllerBridge::IsPointOverUi(int x, int y) const {
 // Video
 // ---------------------------------------------------------------------------
 
+GpuVideoView* ControllerBridge::EnsureGpuView() {
+  if (gpu_view_disabled_ || !overlay_) return nullptr;
+  if (gpu_view_ && gpu_view_->failed()) {
+    fprintf(stderr, "[CTRL] video su GPU disattivato: uso FFmpeg\n");
+    gpu_view_disabled_ = true;
+    gpu_view_.reset();
+    return nullptr;
+  }
+  if (!gpu_view_) {
+    StopVideoDecoder(true);
+    const HWND hwnd = overlay_;
+    gpu_view_ = std::make_unique<GpuVideoView>(hwnd, [this, hwnd](int w, int h) {
+      frame_w_ = w;
+      frame_h_ = h;
+      PostMessage(hwnd, kMsgRedraw, 0, 0);
+    });
+    InvalidateRect(overlay_, nullptr, FALSE);
+  }
+  return gpu_view_.get();
+}
+
+void ControllerBridge::PushHudToGpu() {
+  RECT rc{};
+  GetClientRect(overlay_, &rc);
+  const int cw = (std::max)(1L, rc.right - rc.left);
+  const int ch = (std::max)(1L, rc.bottom - rc.top);
+  // Solo le due fasce che contengono testo: barra con pannello in alto e
+  // suggerimento in basso.
+  constexpr int kTop = 200;
+  constexpr int kBottom = 44;
+  const bool split = ch > kTop + kBottom;
+  const int h = split ? kTop + kBottom : ch;
+
+  GpuVideoView::Hud hud;
+  HDC dc = CreateCompatibleDC(nullptr);
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = cw;
+  bmi.bmiHeader.biHeight = -h;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP bmp =
+      dc ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+         : nullptr;
+  if (bmp && bits) {
+    HGDIOBJ old = SelectObject(dc, bmp);
+    constexpr uint32_t kKey = 0x00FF00FF;  // "qui si vede il video"
+    auto* px = static_cast<uint32_t*>(bits);
+    std::fill(px, px + static_cast<size_t>(cw) * h, kKey);
+    SetBkMode(dc, TRANSPARENT);
+    const int vw = frame_w_.load();
+    const int vh = frame_h_.load();
+    const bool drawn = vw > 0 && vh > 0;
+    if (split) {
+      HRGN top = CreateRectRgn(0, 0, cw, kTop);
+      SelectClipRgn(dc, top);
+      DeleteObject(top);
+    }
+    DrawHud(dc, cw, ch, drawn, vw, vh);
+    if (split) {
+      HRGN bottom = CreateRectRgn(0, kTop, cw, h);
+      SelectClipRgn(dc, bottom);
+      DeleteObject(bottom);
+      SetViewportOrgEx(dc, 0, h - ch, nullptr);
+      DrawHud(dc, cw, ch, drawn, vw, vh);
+    }
+    GdiFlush();
+    // Ogni riga diventa tratti opachi; righe uguali si uniscono in un solo
+    // rettangolo, così gli angoli arrotondati restano tali.
+    std::vector<GpuVideoView::Hud::Piece> open;
+    for (int y = 0; y < h; ++y) {
+      const bool below = split && y >= kTop;
+      const int dst_y = below ? y + (ch - h) : y;
+      std::vector<GpuVideoView::Hud::Piece> row;
+      uint32_t* line = px + static_cast<size_t>(y) * cw;
+      for (int x = 0; x < cw;) {
+        if ((line[x] & 0xFFFFFF) == kKey) {
+          ++x;
+          continue;
+        }
+        const int start = x;
+        while (x < cw && (line[x] & 0xFFFFFF) != kKey) {
+          line[x] |= 0xFF000000u;
+          ++x;
+        }
+        row.push_back({start, y, start, dst_y, x - start, 1});
+      }
+      const bool same =
+          y != kTop && row.size() == open.size() &&
+          std::equal(row.begin(), row.end(), open.begin(),
+                     [](const auto& a, const auto& b) {
+                       return a.src_x == b.src_x && a.w == b.w;
+                     });
+      if (same) {
+        for (auto& p : open) ++p.h;
+      } else {
+        hud.pieces.insert(hud.pieces.end(), open.begin(), open.end());
+        open = std::move(row);
+      }
+    }
+    hud.pieces.insert(hud.pieces.end(), open.begin(), open.end());
+    hud.pixels.assign(px, px + static_cast<size_t>(cw) * h);
+    hud.w = cw;
+    hud.h = h;
+    SelectObject(dc, old);
+  }
+  if (bmp) DeleteObject(bmp);
+  if (dc) DeleteDC(dc);
+  gpu_view_->SetHud(std::move(hud), cw, ch);
+}
+
 bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
   // Non cancella l'ultimo frame: evitiamo lo schermo nero durante i riavvii
   // del decoder (cambio codec, keyframe, riconnessione).
@@ -738,12 +1001,6 @@ bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
   if (ffmpeg_path_.empty() || width <= 0 || height <= 0) return false;
 
   const bool ivf = (codec == 1 || codec == 2);
-  std::wstring fmt = L"h264";
-  if (codec == 4) {
-    fmt = L"hevc";
-  } else if (ivf) {
-    fmt = L"ivf";
-  }
   // Niente -fflags nobuffer: con FFmpeg 8.x sul demuxer H.264 da pipe
   // causa 0 frame in uscita. -probesize 32 -analyzeduration 0 evitano che
   // l'analisi dell'input resti in attesa su stream lenti (telefono con
@@ -753,19 +1010,17 @@ bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
   // torna al software al keyframe successivo (video_hw_disabled_).
   video_hw_accel_ = !video_hw_disabled_ && (codec == 3 || codec == 4) &&
                     HasHardwareVideoAdapter();
-  const std::wstring hw_args =
-      video_hw_accel_ ? L"-hwaccel d3d11va " : L"";
   const std::wstring args =
-      L"-hide_banner -loglevel error " + hw_args +
-      L"-probesize 32 -analyzeduration 0 "
-      L"-flags low_delay -f " +
-      fmt +
-      L" -i pipe:0 -an -sn -dn -vf format=bgra -fps_mode passthrough "
-      L"-pix_fmt bgra -flush_packets 1 -f rawvideo pipe:1";
+      video_decoder::BuildArgs(codec, video_hw_accel_);
 
   std::string err;
   if (!SpawnFfmpeg(ffmpeg_path_, args, &video_stdin_, &video_stdout_,
-                   1 << 20, &video_proc_, &err)) {
+                   1 << 20,
+                   // Almeno un'immagine intera: con il buffer predefinito (4
+                   // KB) 1080p non superava 17 fps.
+                   static_cast<DWORD>(std::min<int64_t>(
+                       static_cast<int64_t>(width) * height * 8, 64 << 20)),
+                   &video_proc_, &err)) {
     return false;
   }
 
@@ -774,15 +1029,15 @@ bool ControllerBridge::StartVideoDecoder(int codec, int width, int height) {
   video_h_ = height;
   {
     std::lock_guard<std::mutex> lock(video_queue_mutex_);
-    video_queue_.clear();
-    video_queue_bytes_ = 0;
+    video_queue_.Reset(ivf, codec, width, height);
   }
   video_accum_.clear();
   decoded_frames_ = 0;
-
-  if (ivf) {
-    std::lock_guard<std::mutex> lock(video_queue_mutex_);
-    video_queue_.push_back(MakeIvfHeader(codec, width, height));
+  presented_frames_ = 0;
+  {
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    frame_serial_ = 0;
+    presented_serial_ = 0;
   }
   video_running_ = true;
   video_writer_thread_ = std::thread(&ControllerBridge::VideoWriterLoop, this);
@@ -810,8 +1065,7 @@ void ControllerBridge::StopVideoDecoder(bool clear_frame) {
   CloseProcessHandles(&video_proc_);
   {
     std::lock_guard<std::mutex> lock(video_queue_mutex_);
-    video_queue_.clear();
-    video_queue_bytes_ = 0;
+    video_queue_.Clear();
   }
   video_accum_.clear();
   if (clear_frame) {
@@ -820,6 +1074,8 @@ void ControllerBridge::StopVideoDecoder(bool clear_frame) {
     has_frame_ = false;
     frame_w_ = 0;
     frame_h_ = 0;
+    frame_serial_ = 0;
+    presented_serial_ = 0;
   }
 }
 
@@ -832,9 +1088,7 @@ void ControllerBridge::VideoWriterLoop() {
         return !video_queue_.empty() || !video_running_.load();
       });
       if (!video_running_.load()) break;
-      job = std::move(video_queue_.front());
-      video_queue_bytes_ -= job.size();
-      video_queue_.pop_front();
+      job = video_queue_.Pop();
     }
     if (!video_stdin_) {
       // Decoder morto: azzero il flag così il prossimo frame lo riavvia. Se lo
@@ -913,6 +1167,7 @@ void ControllerBridge::VideoReaderLoop() {
       has_frame_ = true;
       frame_w_ = fw;
       frame_h_ = fh;
+      frame_serial_++;
     }
     decoded_frames_++;
     video_accum_.erase(video_accum_.begin(),
@@ -942,7 +1197,7 @@ bool ControllerBridge::StartAudioDecoder() {
       L"-ar 48000 -flush_packets 1 pipe:1";
   std::string err;
   if (!SpawnFfmpeg(ffmpeg_path_, args, &audio_stdin_, &audio_stdout_, 1 << 18,
-                   &audio_proc_, &err)) {
+                   0, &audio_proc_, &err)) {
     return false;
   }
   {
@@ -1204,6 +1459,7 @@ bool ControllerBridge::CreateOverlay() {
   if (!overlay_) return false;
   LayoutOverlay();
   SetFocus(overlay_);
+  DragAcceptFiles(overlay_, TRUE);
   return true;
 }
 
@@ -1245,7 +1501,13 @@ void ControllerBridge::LayoutOverlay() {
   ApplyClipStyles(parent_, overlay_);
   RECT rc{};
   GetClientRect(parent_, &rc);
-  const int w = (std::max)(1L, rc.right - rc.left);
+  if (panel_width_ < 0) {
+    ShowWindow(overlay_, SW_HIDE);
+    return;
+  }
+  // Il video resta visibile accanto al pannello, mai più stretto di un terzo.
+  const int full = (std::max)(1L, rc.right - rc.left);
+  const int w = (std::max)(full - panel_width_, (std::max)(1, full / 3));
   const int h = (std::max)(1L, rc.bottom - rc.top);
   SetWindowPos(overlay_, HWND_TOP, 0, 0, w, h,
                SWP_NOACTIVATE |
@@ -1382,7 +1644,11 @@ LRESULT ControllerBridge::HandleOverlayMessage(HWND hwnd, UINT msg, WPARAM wp,
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
-      PaintOverlay(hdc);
+      if (gpu_view_ && !gpu_view_->failed()) {
+        PushHudToGpu();
+      } else {
+        PaintOverlay(hdc);
+      }
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -1488,22 +1754,10 @@ LRESULT ControllerBridge::HandleOverlayMessage(HWND hwnd, UINT msg, WPARAM wp,
       return 0;
     }
     case WM_CHAR: {
-      // Testo digitato (incluse lettere accentate/emoji via UTF-16): inviato
-      // come InputEvent TextUtf8, così telefoni e PC lo ricevono come testo.
-      const wchar_t ch = static_cast<wchar_t>(wp);
-      if (ch >= 0x20 || ch == L'\t') {
-        if (ch >= 0xD800 && ch <= 0xDBFF) {
-          pending_high_surrogate_ = ch;
-          return 0;
-        }
-        std::wstring text;
-        if (pending_high_surrogate_ != 0) {
-          text.push_back(pending_high_surrogate_);
-          pending_high_surrogate_ = 0;
-        }
-        text.push_back(ch);
-        SendTextEvent(text);
-      }
+      // I tasti fisici sono già inoltrati come KeyDown/KeyUp con il codice
+      // VK: inviare anche WM_CHAR come TextUtf8 duplicava ogni carattere
+      // (es. "aa" per una sola pressione). Il testo Unicode resta riservato
+      // al campo di testo del telefono (kind 7).
       return 0;
     }
     case WM_KEYUP:
@@ -1513,6 +1767,32 @@ LRESULT ControllerBridge::HandleOverlayMessage(HWND hwnd, UINT msg, WPARAM wp,
           std::remove(keys_down_.begin(), keys_down_.end(), vk),
           keys_down_.end());
       SendInputEvent(6, 0, 0, vk, 0);
+      return 0;
+    }
+    case WM_DROPFILES: {
+      // File trascinati sul video: Dart li manda all'altro dispositivo.
+      const HDROP drop = reinterpret_cast<HDROP>(wp);
+      flutter::EncodableList paths;
+      const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      for (UINT i = 0; i < count; ++i) {
+        std::wstring path(DragQueryFileW(drop, i, nullptr, 0), L'\0');
+        DragQueryFileW(drop, i, path.data(),
+                       static_cast<UINT>(path.size()) + 1);
+        const int len = WideCharToMultiByte(
+            CP_UTF8, 0, path.data(), static_cast<int>(path.size()), nullptr, 0,
+            nullptr, nullptr);
+        std::string utf8(static_cast<size_t>(len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, path.data(),
+                            static_cast<int>(path.size()), utf8.data(), len,
+                            nullptr, nullptr);
+        if (!utf8.empty()) paths.push_back(flutter::EncodableValue(utf8));
+      }
+      DragFinish(drop);
+      if (channel_ && !paths.empty()) {
+        channel_->InvokeMethod(
+            "onFilesDropped",
+            std::make_unique<flutter::EncodableValue>(std::move(paths)));
+      }
       return 0;
     }
     case WM_KILLFOCUS:
@@ -1564,6 +1844,7 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
   int vw = 0;
   int vh = 0;
   bool drawn = false;
+  bool new_presented = false;
   {
     std::lock_guard<std::mutex> lock(frame_mutex_);
     vw = frame_w_.load();
@@ -1590,10 +1871,24 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
       StretchDIBits(hdc, dx, dy, dw, dh, 0, 0, vw, vh, latest_frame_.data(),
                     &bmi, DIB_RGB_COLORS, SRCCOPY);
       drawn = true;
+      if (frame_serial_ != presented_serial_) {
+        presented_serial_ = frame_serial_;
+        new_presented = true;
+      }
     }
   }
+  if (new_presented) presented_frames_++;
 
   SetBkMode(hdc, TRANSPARENT);
+  DrawHud(hdc, cw, ch, drawn, vw, vh);
+
+  if (hdc != target) {
+    BitBlt(target, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+  }
+}
+
+void ControllerBridge::DrawHud(HDC hdc, int cw, int ch, bool drawn, int vw,
+                               int vh) {
 
   // ---- Barra in alto: badge connessione + codec, statistiche, impostazioni,
   // nascondi e "Chiudi" (come la barra dell'app telefono). ----
@@ -1633,7 +1928,7 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
       SelectObject(hdc, op);
       DeleteObject(dot);
       std::wstring badge_text = badge;
-      if (!codec.empty()) badge_text += L" · " + codec;
+      if (!codec.empty()) badge_text += L" \u00B7 " + codec;
       RECT cr{L.chip.left + 25, L.chip.top, L.chip.right - 6,
               L.chip.bottom};
       SelectObject(hdc, f.chip);
@@ -1644,10 +1939,10 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
       // Statistiche.
       wchar_t stats[160];
       if (hud_expanded_) {
-        swprintf_s(stats, L"%.1f Mbps · RX %.0f/s · drop %.0f/s · %.0f ms",
+        swprintf_s(stats, L"%.1f Mbps \u00B7 RX %.0f/s \u00B7 drop %.0f/s \u00B7 %.0f ms",
                    mbps, fps, drop, rtt);
       } else {
-        swprintf_s(stats, L"%.0f fps · %.0f ms", fps, rtt);
+        swprintf_s(stats, L"%.0f fps \u00B7 %.0f ms", fps, rtt);
       }
       RECT sr = L.stats;
       SelectObject(hdc, f.stats);
@@ -1665,6 +1960,22 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
         DrawTextW(hdc, g.c_str(), -1, &ir,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
       };
+      FillRoundedRect(hdc, L.btn_tools, 10, RGB(38, 48, 20), RGB(92, 116, 40));
+      RECT tlr = L.btn_tools;
+      SelectObject(hdc, f.btn);
+      SetTextColor(hdc, RGB(200, 247, 81));
+      DrawTextW(hdc, label_tools_.c_str(), -1, &tlr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+      if (hud_alert_) {
+        // Messaggio o file in attesa nel pannello.
+        HBRUSH red = CreateSolidBrush(RGB(255, 95, 95));
+        HGDIOBJ rb = SelectObject(hdc, red);
+        HGDIOBJ rp = SelectObject(hdc, GetStockObject(NULL_PEN));
+        Ellipse(hdc, tlr.right - 11, tlr.top + 3, tlr.right - 2, tlr.top + 12);
+        SelectObject(hdc, rb);
+        SelectObject(hdc, rp);
+        DeleteObject(red);
+      }
       draw_icon_btn(L.btn_settings, static_cast<wchar_t>(0xE713));
       draw_icon_btn(L.btn_hide, static_cast<wchar_t>(0xE70E));
       // Pulsante rosso "Chiudi" sessione.
@@ -1672,7 +1983,7 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
       RECT clr = L.btn_close;
       SelectObject(hdc, f.btn);
       SetTextColor(hdc, RGB(252, 165, 165));
-      DrawTextW(hdc, L"Chiudi", -1, &clr,
+      DrawTextW(hdc, label_close_.c_str(), -1, &clr,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
       // Pannello impostazioni/sessione.
       if (L.panel_open) {
@@ -1684,8 +1995,9 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
                    tkbps / 1000.0);
         swprintf_s(lines[2], L"FPS         %.0f / %d", fps, tfps);
         swprintf_s(lines[3], L"RTT         %.0f ms", rtt);
-        swprintf_s(lines[4], L"Latenza     %.0f ms", lat);
-        swprintf_s(lines[5], L"Ctrl+Alt+Q  chiudi sessione");
+        swprintf_s(lines[4], L"%-11.24s %.0f ms", label_latency_.c_str(), lat);
+        swprintf_s(lines[5], L"Ctrl+Alt+Q  %.60s",
+                   label_close_session_.c_str());
         SelectObject(hdc, f.stats);
         for (int i = 0; i < 6; ++i) {
           RECT lr{L.panel.left + 16, L.panel.top + 12 + i * 18,
@@ -1712,12 +2024,12 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
   HGDIOBJ old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
   std::wstring hint;
   if (drawn) {
-    hint = L"Ctrl+Alt+Q: chiudi sessione   ";
+    hint = L"Ctrl+Alt+Q: " + label_close_session_ + L"   ";
     hint += std::to_wstring(vw) + L"x" + std::to_wstring(vh);
   } else {
-    hint = L"Attendo il video dal dispositivo remoto...";
+    hint = label_waiting_;
   }
-  RECT tr = rc;
+  RECT tr{0, 0, cw, ch};
   tr.left += 14;
   tr.top = tr.bottom - 34;
   tr.bottom -= 10;
@@ -1735,8 +2047,4 @@ void ControllerBridge::PaintOverlay(HDC hdc) {
   DrawTextW(hdc, hint.c_str(), -1, &tr,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   SelectObject(hdc, old_font);
-
-  if (hdc != target) {
-    BitBlt(target, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
-  }
 }

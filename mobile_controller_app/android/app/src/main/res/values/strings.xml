@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_service_label">InfinityRemote input</string>
-    <string name="accessibility_service_description">Consente al PC di inviare tocchi, scorrimenti e testo a questo telefono quando il telefono fa da host.</string>
+    <string name="accessibility_service_label" translatable="false">InfinityRemote input</string>
+    <string name="accessibility_service_description">Lets the PC send taps, swipes and text to this phone when the phone acts as host.</string>
+    <string name="screen_share_channel_name">Screen sharing</string>
+    <string name="screen_share_channel_description">Shown while the phone can be controlled remotely</string>
+    <string name="screen_share_active">Screen sharing is on</string>
 </resources>

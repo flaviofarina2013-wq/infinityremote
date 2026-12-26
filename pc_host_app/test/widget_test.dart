@@ -55,7 +55,7 @@ void main() {
     final bigVideoFrame = Uint8List.fromList(
       List.generate(8192, (i) => i & 0xFF),
     );
-    expect(hostKcp.send(bigVideoFrame), isTrue);
+    expect(hostKcp.send(bigVideoFrame), KcpSendResult.accepted);
     hostKcp.flush();
     clientKcp.flush();
     hostKcp.flush();
@@ -90,7 +90,7 @@ void main() {
     hostKcp.maxQueuedBytes = 400000;
     final frame = Uint8List.fromList(List.generate(1536, (i) => i & 0xFF));
     for (var i = 0; i < 60; i++) {
-      expect(hostKcp.send(frame), isTrue);
+      expect(hostKcp.send(frame), KcpSendResult.accepted);
     }
     expect(hostKcp.pendingSendBytes, greaterThan(0));
 
@@ -118,7 +118,7 @@ void main() {
     var accepted = 0;
     var refused = 0;
     for (var i = 0; i < 20; i++) {
-      if (hostKcp.send(frame)) {
+      if (hostKcp.send(frame) == KcpSendResult.accepted) {
         accepted++;
       } else {
         refused++;

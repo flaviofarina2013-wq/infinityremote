@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../l10n/l10n.dart';
 
 /// Stessa palette dell'app telefono: grafite piatto e un solo accento lime.
 /// Niente gradienti o neon diffusi, così i dati restano leggibili.
@@ -139,6 +142,16 @@ class HostTheme {
           ),
         ),
       ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: HostColors.surfaceAlt,
+        contentTextStyle: const TextStyle(color: HostColors.text, fontSize: 13),
+        behavior: SnackBarBehavior.floating,
+        width: 360,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: HostColors.line),
+        ),
+      ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(
           color: HostColors.surfaceAlt,
@@ -241,13 +254,17 @@ class StatusPill extends StatelessWidget {
         children: [
           Icon(icon, size: 14, color: color),
           const SizedBox(width: 7),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontWeight: FontWeight.w700,
-              fontSize: 11,
-              letterSpacing: 0.8,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w700,
+                fontSize: 11,
+                letterSpacing: 0.8,
+              ),
             ),
           ),
         ],
@@ -289,6 +306,35 @@ class MetricTile extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Raggruppa l'ID a tre cifre (123 456 789) mentre si scrive o si incolla.
+class DeviceIdFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    String digitsOf(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');
+    final all = digitsOf(newValue.text);
+    final digits = all.length > 9 ? all.substring(0, 9) : all;
+    final buffer = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && i % 3 == 0) buffer.write(' ');
+      buffer.write(digits[i]);
+    }
+    final text = buffer.toString();
+    // Il cursore resta dopo le stesse cifre, anche modificando a metà.
+    final end = newValue.selection.end.clamp(0, newValue.text.length);
+    final before = digitsOf(
+      newValue.text.substring(0, end),
+    ).length.clamp(0, digits.length);
+    final offset = before == 0 ? 0 : before + (before - 1) ~/ 3;
+    return TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: offset),
     );
   }
 }
@@ -344,7 +390,7 @@ class CopyRow extends StatelessWidget {
         ),
         IconButton(
           visualDensity: VisualDensity.compact,
-          tooltip: 'Copia $label',
+          tooltip: tr('Copia'),
           onPressed: onCopy,
           icon: const Icon(Icons.copy_rounded, size: 16),
         ),

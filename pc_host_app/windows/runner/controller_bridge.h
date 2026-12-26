@@ -19,8 +19,11 @@
 #include <thread>
 #include <vector>
 
+#include "gpu_video_view.h"
+#include "video_job_queue.h"
+
 // Controller PC: una finestra figlia nativa sopra la UI Flutter mostra il video
-// remoto decodificato da FFmpeg e riproduce l'audio AAC. Mouse e tastiera
+// remoto (GPU per H.264/H.265, FFmpeg per il resto o di riserva) e riproduce l'audio AAC. Mouse e tastiera
 // vengono catturati e mandati a Dart come eventi di input (0x21) da inviare
 // al dispositivo controllato. La decodifica avviene in C++/ffmpeg: i frame
 // compressi arrivano da Dart via method channel (~10-100 KB), non 8 MB BGRA.
@@ -30,7 +33,11 @@ class ControllerBridge {
   ~ControllerBridge();
 
   void OnParentResized();
-  bool IsOverlayVisible() const { return overlay_ != nullptr && session_active_.load(); }
+  // Vero se il video occupa la finestra e deve tenere il focus. Con il pannello
+  // degli strumenti aperto il focus resta a chi l'utente ha cliccato.
+  bool IsOverlayVisible() const {
+    return overlay_ != nullptr && session_active_.load() && panel_width_ == 0;
+  }
   void FocusOverlay();
 
  private:
@@ -46,6 +53,7 @@ class ControllerBridge {
     RECT bar{};
     RECT chip{};
     RECT stats{};
+    RECT btn_tools{};
     RECT btn_settings{};
     RECT btn_hide{};
     RECT btn_close{};
@@ -56,12 +64,16 @@ class ControllerBridge {
     bool panel_open = false;
   };
   void SetHud(const flutter::EncodableMap& args);
+  void SetLabels(const flutter::EncodableMap& args);
   BarLayout ComputeBarLayout(HDC hdc, int cw, int ch) const;
   bool HandleBarClick(int x, int y);
   bool IsPointOverUi(int x, int y) const;
   void InvalidateOverlay();
 
   // ---- Video (decoder FFmpeg: frame compressi in ingresso, BGRA in uscita) --
+  // Decoder e disegno su GPU; nullptr = non disponibile, si usa FFmpeg.
+  GpuVideoView* EnsureGpuView();
+  void PushHudToGpu();
   bool StartVideoDecoder(int codec, int width, int height);
   void StopVideoDecoder(bool clear_frame = false);
   void VideoWriterLoop();
@@ -80,10 +92,14 @@ class ControllerBridge {
   bool CreateOverlay();
   void DestroyOverlay();
   void LayoutOverlay();
+  void FocusFlutter();
+  // Immagine mostrata adesso, per la foto dello schermo remoto.
+  bool Snapshot(std::vector<uint8_t>* bgra, int* width, int* height);
   static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp,
                                          LPARAM lp);
   LRESULT HandleOverlayMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
   void PaintOverlay(HDC hdc);
+  void DrawHud(HDC hdc, int cw, int ch, bool drawn, int vw, int vh);
   void SendInputEvent(int kind, int x_norm, int y_norm, int code, int modifiers);
   void SendTextEvent(const std::wstring& text);
   void SendMouseButton(int kind, int button, int client_x, int client_y);
@@ -109,8 +125,7 @@ class ControllerBridge {
   HANDLE video_stdout_ = nullptr;
   std::mutex video_queue_mutex_;
   std::condition_variable video_queue_cv_;
-  std::deque<std::vector<uint8_t>> video_queue_;
-  size_t video_queue_bytes_ = 0;
+  video_queue::VideoJobQueue video_queue_;
   std::vector<uint8_t> video_accum_;
   std::mutex frame_mutex_;
   std::vector<uint8_t> latest_frame_;
@@ -118,6 +133,14 @@ class ControllerBridge {
   std::atomic<int> frame_w_{0};
   std::atomic<int> frame_h_{0};
   std::atomic<uint64_t> decoded_frames_{0};
+  std::atomic<uint64_t> presented_frames_{0};
+  uint64_t frame_serial_ = 0;
+  uint64_t presented_serial_ = 0;
+  std::unique_ptr<GpuVideoView> gpu_view_;
+  bool gpu_view_disabled_ = false;
+  // Un bit per codec che la GPU o Windows non sanno decodificare.
+  unsigned gpu_failed_codecs_ = 0;
+  bool timer_raised_ = false;
   // Decoder FFmpeg con accelerazione D3D11VA (NVIDIA/Intel/AMD) quando c'è
   // una GPU vera; dopo un fallimento si resta sul decoder software.
   bool video_hw_accel_ = false;
@@ -169,7 +192,18 @@ class ControllerBridge {
   bool bar_visible_ = true;
   bool hud_expanded_ = false;
   bool settings_open_ = false;
+  bool hud_alert_ = false;
+  // Pixel lasciati a destra per il pannello Flutter, -1 = video nascosto.
+  int panel_width_ = 0;
   bool bar_swallow_up_ = false;
+
+  // Testi localizzati, letti e scritti solo dal thread dell'interfaccia.
+  std::wstring label_connecting_ = L"CONNESSIONE...";
+  std::wstring label_close_ = L"Chiudi";
+  std::wstring label_tools_ = L"Strumenti";
+  std::wstring label_latency_ = L"Latenza";
+  std::wstring label_close_session_ = L"chiudi sessione";
+  std::wstring label_waiting_ = L"In attesa del video dal dispositivo remoto...";
 
   // Input
   int last_norm_x_ = 32767;

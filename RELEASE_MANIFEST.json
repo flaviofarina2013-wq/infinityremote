@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "InfinityRemote",
-  "tag": "v1.9.3",
-  "generated_at_utc": "2026-12-17",
+  "tag": "v2.4.0",
+  "generated_at_utc": "2026-12-26",
   "protocol": {
     "version": "0x02",
     "legacy_versions_accepted": [
@@ -12,7 +12,7 @@
   },
   "versioning": {
     "policy": "independent",
-    "note": "Le versioni dei componenti sono indipendenti e seguono il proprio ciclo di rilascio. Il tag e la versione del pacchetto (installer e app Android) sono 1.9.3; PC Host e server mantengono le proprie versioni (1.2.2+5 e 1.0.0). La compatibilita si basa sulla versione del protocollo (0x02)."
+    "note": "Le versioni dei componenti sono indipendenti. Tag, installer, app PC e app Android sono 2.4.0; il server mantiene la propria versione (1.0.0). La compatibilita si basa sulla versione del protocollo (0x02)."
   },
   "components": {
     "rendezvous_server": {
@@ -20,32 +20,34 @@
       "protocol": "0x02",
       "source": "rendezvous_server/",
       "included_in": [
-        "dist/InfinityRemote-PC-Setup-1.9.3.exe"
+        "dist/InfinityRemote-PC-Setup-2.4.0.exe",
+        "dist/InfinityRemote-Server-2.4.0.exe"
       ]
     },
     "pc_host_app": {
-      "version": "1.2.2",
-      "build": 5,
+      "version": "2.4.0",
+      "build": 2400,
       "source": "pc_host_app/",
       "included_in": [
-        "dist/InfinityRemote-PC-Portable-1.9.3.zip",
-        "dist/InfinityRemote-PC-Setup-1.9.3.exe"
+        "dist/InfinityRemote-PC-Portable-2.4.0.zip",
+        "dist/InfinityRemote-PC-Setup-2.4.0.exe"
       ]
     },
     "mobile_controller_app": {
-      "version": "1.9.3",
-      "build": 13,
+      "version": "2.4.0",
+      "build": 2400,
       "package": "com.controlloremoto.mobile_controller_app",
       "source": "mobile_controller_app/",
       "included_in": [
-        "dist/InfinityRemote-Telefono-1.9.3.apk"
+        "dist/InfinityRemote-Telefono-2.4.0.apk",
+        "dist/InfinityRemote-Telefono-2.4.0.zip"
       ]
     },
     "installer": {
-      "version": "1.9.3",
+      "version": "2.4.0",
       "source": "installer/infinityremote.iss",
       "included_in": [
-        "dist/InfinityRemote-PC-Setup-1.9.3.exe"
+        "dist/InfinityRemote-PC-Setup-2.4.0.exe"
       ]
     },
     "vc_redist": {
@@ -61,13 +63,13 @@
     "expected_certificate_sha256": null,
     "expected_certificate_dn": null,
     "status": "blocked",
-    "status_note": "Nessuna chiave di distribuzione ufficiale disponibile. Gli APK in dist/ sono firmati con la chiave debug Android e non sono pubblicabili. La release resta bloccata finche expected_certificate_sha256 non viene impostato all'impronta del certificato della chiave ufficiale custodita fuori dal repository.",
+    "status_note": "Nessuna chiave di distribuzione ufficiale disponibile. Gli APK distribuiti su GitHub sono firmati con la chiave debug Android, la stessa di tutte le versioni pubblicate. Il gate resta bloccato finche expected_certificate_sha256 non viene impostato all'impronta del certificato della chiave ufficiale custodita fuori dal repository.",
     "forbidden_debug_dn_suffix": "CN=Android Debug",
     "forbidden_debug_certificates_sha256": [
       "9c5e9950bd7e6bb2cfc96d6809f790d073945efe2ca16be2b1d4c38690f9bcfa"
     ],
     "current_dist_apk": {
-      "file": "dist/InfinityRemote-Telefono-1.9.3.apk",
+      "file": "dist/InfinityRemote-Telefono-2.4.0.apk",
       "certificate_dn": "C=US, O=Android, CN=Android Debug",
       "certificate_sha256": "9c5e9950bd7e6bb2cfc96d6809f790d073945efe2ca16be2b1d4c38690f9bcfa",
       "certificate_sha1": "d10ccce00357d83028234ff293a36354966505db",
@@ -87,6 +89,63 @@
   },
   "artifacts": [
     {
+      "file": "dist/InfinityRemote-PC-Portable-2.4.0.zip",
+      "kind": "pc-portable",
+      "component": "pc_host_app",
+      "version": "2.4.0",
+      "component_version": "2.4.0+2400",
+      "size": 50809023,
+      "sha256": "2e637d4341e069ad4547b4aa7775e03ad309adf5a44e94826c8eac30a03e5a74",
+      "metadata": {
+        "entries": 23,
+        "executables": [
+          "pc_host_app.exe",
+          "ffmpeg.exe"
+        ],
+        "pc_host_product_version": "2.4.0+2400",
+        "includes_rendezvous_server": false
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-PC-Setup-2.4.0.exe",
+      "kind": "pc-installer",
+      "component": "installer",
+      "version": "2.4.0",
+      "size": 38845406,
+      "sha256": "17b01567c3747861a87bcf31a8de9c69181f5d0102fe5dd27e9a763d29d864bc",
+      "metadata": {
+        "product_name": "InfinityRemote PC",
+        "product_version": "2.4.0",
+        "file_description": "InfinityRemote PC Setup",
+        "includes_pc_host": true,
+        "includes_rendezvous_server": true,
+        "server_version": "1.0.0"
+      }
+    },
+    {
+      "file": "dist/InfinityRemote-Telefono-2.4.0.apk",
+      "kind": "android-apk",
+      "component": "mobile_controller_app",
+      "version": "2.4.0",
+      "size": 35972666,
+      "sha256": "feaf1db2422bfd40f264017bd3693c821af0447cdef7cb4873121a2e3bf36098",
+      "metadata": {
+        "package": "com.controlloremoto.mobile_controller_app",
+        "version_code": 2400,
+        "version_name": "2.4.0",
+        "min_sdk": 24,
+        "target_sdk": 36,
+        "label": "InfinityRemote",
+        "native_abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "signing": "debug",
+        "publishable": false
+      }
+    },
+    {
       "file": "dist/InfinityRemote-PC-Portable-1.9.3.zip",
       "kind": "pc-portable",
       "component": "pc_host_app",
@@ -102,7 +161,8 @@
         ],
         "pc_host_product_version": "1.2.2+5",
         "includes_rendezvous_server": false
-      }
+      },
+      "legacy": true
     },
     {
       "file": "dist/InfinityRemote-PC-Setup-1.9.3.exe",
@@ -118,7 +178,8 @@
         "includes_pc_host": true,
         "includes_rendezvous_server": true,
         "server_version": "1.0.0"
-      }
+      },
+      "legacy": true
     },
     {
       "file": "dist/InfinityRemote-Telefono-1.9.3.apk",
@@ -141,7 +202,8 @@
         ],
         "signing": "debug",
         "publishable": false
-      }
+      },
+      "legacy": true
     },
     {
       "file": "dist/vc_redist.x64.exe",
@@ -205,6 +267,12 @@
   ],
   "compatibility": {
     "supported_upgrade_paths": [
+      {
+        "from": "1.9.2 (versionCode 12) e 1.9.3 (versionCode 13)",
+        "to": "2.4.0 (versionCode 2400)",
+        "platform": "android",
+        "requirement": "Stessa chiave di firma (debug): si installa sopra, senza disinstallare."
+      },
       {
         "from": "1.9.2 (versionCode 12)",
         "to": "1.9.3 (versionCode 13)",

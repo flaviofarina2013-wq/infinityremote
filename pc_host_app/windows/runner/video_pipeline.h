@@ -18,8 +18,16 @@
 #include <thread>
 #include <vector>
 
-// Pipeline video nativa: cattura DXGI -> ridimensionamento -> encoder FFmpeg
-// (processo figlio) -> frame codificati consegnati a Dart.
+#include "adaptive_bitrate.h"
+#include "avi_stream_parser.h"
+#include "mf_video_encoder.h"
+
+// Pipeline video nativa: cattura DXGI -> encoder -> frame codificati consegnati
+// a Dart.
+//
+// L'encoder preferito è quello della GPU dentro il processo (MfVideoEncoder):
+// l'immagine non lascia mai la memoria della scheda video. Se non c'è (VM,
+// sessione RDP, driver vecchi, VP9/AV1) si usa ffmpeg come processo figlio.
 //
 // Tenere cattura ed encoding fuori dal thread Dart evita di trasferire 3-8 MB
 // per frame sul method channel (era il limite principale, ~7 FPS).
@@ -36,6 +44,9 @@ class VideoPipeline {
              int fps, int max_width, int max_height, std::string* error);
   void Stop();
   bool running() const { return running_.load(); }
+  // Disattiva l'encoder GPU interno (prove della riserva ffmpeg). Vale dal
+  // prossimo Start.
+  void SetGpuEncoderAllowed(bool allowed) { gpu_encoder_allowed_ = allowed; }
   // Segmenti KCP ancora da confermare: se troppi, rallentiamo la cattura
   // invece di accumulare ritardo sul telefono.
   void UpdateQueueDepth(int segments) {
@@ -59,15 +70,26 @@ class VideoPipeline {
     }
   }
 
-  // Forza un keyframe riavviando SOLO il processo encoder: cattura DXGI,
+  // Schermo da mostrare (nome di Windows, vuoto = principale). Vale dal
+  // prossimo Start.
+  void SetMonitor(const std::wstring& name) { monitor_ = name; }
+
+  // Chiamata da un thread interno quando nemmeno la codifica su CPU parte per
+  // il codec in uso: chi ha avviato la pipeline deve sceglierne un altro,
+  // altrimenti il video resta a 0 fps. Va impostata prima di Start.
+  void SetCodecFailedHandler(std::function<void(int codec)> handler) {
+    codec_failed_ = std::move(handler);
+  }
+
+  // Forza un keyframe. Con l'encoder GPU è un flag sul prossimo frame; con
+  // ffmpeg si riavvia SOLO il processo encoder: cattura DXGI,
   // resize e thread di cattura restano vivi. Prima una PLI del telefono
   // rifaceva anche tutta l'inizializzazione DXGI, cioè 300-600 ms di schermo
   // fermo a ogni richiesta.
   void RequestKeyframe();
 
-  // Nuovo bitrate richiesto dall'app o dal controllo di congestione. Viene
-  // applicato al prossimo riavvio dell'encoder (ffmpeg non accetta cambi a
-  // caldo), quindi non riavvia nulla se il valore non cambia.
+  // Nuovo bitrate richiesto dall'app o dal controllo di congestione: a caldo
+  // con l'encoder GPU, con un riavvio dell'encoder se si usa ffmpeg.
   void SetBitrate(int kbps);
 
   // Bitrate realmente in uso dall'encoder (dopo il controllo di congestione).
@@ -79,6 +101,9 @@ class VideoPipeline {
   // Tetto di FPS chiesto dal telefono quando il suo decoder non tiene il
   // passo (telefono lento o emulatore). 0 = nessun tetto.
   void SetFpsCap(int fps) { fps_cap_ = fps > 0 ? fps : 0; }
+
+  // Vero quando la cattura usa BitBlt GDI (sessione RDP o fallback DXGI).
+  bool IsGdiCapture() const { return gdi_mode_; }
 
   // Cambio del frame rate richiesto dall'app. Se differisce da quello con cui
   // è avviato l'encoder, il thread lettore lo riavvia: SPS, rate control e GOP
@@ -102,7 +127,7 @@ class VideoPipeline {
   bool StartEncoder(std::string* error);
   void StopEncoder();
   // Encoder hardware in ordine di preferenza per la GPU presente (NVENC per
-  // NVIDIA, QSV per Intel, AMF per AMD), poi software x264/x265.
+  // NVIDIA, QSV per Intel, AMF per AMD), poi software (x264, x265, libaom).
   enum class HwEncoder { kNvenc, kQsv, kAmf, kSoftware };
   HwEncoder CurrentEncoder() const {
     return candidates_.empty() ? HwEncoder::kSoftware
@@ -110,27 +135,40 @@ class VideoPipeline {
   }
   std::vector<HwEncoder> BuildEncoderCandidates() const;
   bool TryAdvanceEncoder();
+  // L'encoder ffmpeg è morto o bloccato: passa al candidato successivo oppure,
+  // se era l'ultimo, conta i fallimenti e avvisa chi ha avviato la pipeline.
+  void OnEncoderFailed();
   static const char* EncoderName(HwEncoder enc);
-  // Encoder software: fallback x264/x265 oppure VP9/AV1 (sempre software).
+  // Encoder su CPU: riserva per H.264/H.265/AV1, sempre per VP9.
   bool IsSoftwareEncoder() const {
-    return codec_ == kCodecVp9 || codec_ == kCodecAv1 ||
-           CurrentEncoder() == HwEncoder::kSoftware;
+    if (native_mode_.load()) return false;
+    return codec_ == kCodecVp9 || CurrentEncoder() == HwEncoder::kSoftware;
   }
-  bool InitDxgi();
+  // Frame al secondo sostenibili dalla CPU quando non c'è un encoder GPU.
+  int SoftwareFpsLimit() const;
+  // Encoder GPU: apre/riapre se serve. Usato solo dal thread di cattura.
+  enum class NativeState { kReady, kRetry, kUnavailable };
+  NativeState EnsureNativeEncoder();
+  void CloseNativeEncoder();
+  void FallBackToFfmpeg(const char* reason);
+  void OnNativeFrame(std::vector<uint8_t>&& payload, bool keyframe,
+                     int64_t pts_us);
+  bool InitDxgi(bool keep_output_size = false);
+  bool DuplicateDesktop();
+  // Scheda video che pilota lo schermo scelto, nullptr = quella predefinita.
+  Microsoft::WRL::ComPtr<IDXGIAdapter1> AdapterForMonitor() const;
   void ReleaseDxgi();
   // Cattura GDI (BitBlt): usata per le VM (VMware/VirtualBox) e per le GPU
   // senza duplicazione desktop DXGI, dove DXGI dà frame neri o alternati.
-  bool InitGdiCapture();
+  bool InitGdiCapture(bool keep_output_size = false);
   void ReleaseGdiCapture();
   bool CaptureFrameGdi(bool& has_update, bool& idle);
   // [idle] è vero quando il desktop non ha presentato nulla (nessun pixel
   // nuovo): non è un errore, serve solo a non far aspettare la pipeline.
   bool CaptureFrame(bool& has_update, bool& idle, UINT acquire_timeout_ms);
   bool ComposeFrame(bool desktop_changed, bool& has_update);
-  bool ParseIvfFrame(std::vector<uint8_t>& buffer, bool& header_parsed,
-                     int& emitted);
-  bool ParseAnnexB(std::vector<uint8_t>& buffer, int& emitted,
-                   const std::vector<uint8_t>& chunk, DWORD read);
+  // Un access unit H.264/H.265 completo uscito da ffmpeg.
+  void EmitAnnexB(std::vector<uint8_t>&& au, int& emitted);
   void EmitFrame(std::vector<uint8_t>&& payload, bool keyframe, int& emitted);
   void ApplyCongestionControl();
   // Frame rate adattivo: quando la rete non regge il bitrate richiesto si
@@ -145,6 +183,11 @@ class VideoPipeline {
   int64_t NextPtsUs();
 
   FrameSink sink_;
+  std::function<void(int)> codec_failed_;
+  // Avvii falliti di fila dell'encoder su CPU (nessun frame prodotto).
+  std::atomic<int> software_failures_{0};
+  // La fine del processo encoder attuale è già stata gestita (encoder_mutex_).
+  bool failure_handled_ = false;
   std::thread capture_thread_;
   std::thread reader_thread_;
   std::atomic<bool> running_{false};
@@ -172,6 +215,9 @@ class VideoPipeline {
 
   int max_w_ = 1920;
   int max_h_ = 1080;
+  std::wstring monitor_;
+  int gdi_x_ = 0;
+  int gdi_y_ = 0;
   // Risoluzione inviata all'encoder (input della pipe).
   int pipe_w_ = 0;
   int pipe_h_ = 0;
@@ -187,9 +233,29 @@ class VideoPipeline {
   ID3D11Texture2D* staging_tex_ = nullptr;
   int native_w_ = 0;
   int native_h_ = 0;
+  // Ultimo errore di DuplicateOutput: accesso negato = schermata protetta
+  // (UAC, blocco), che passa da sola.
+  HRESULT duplicate_error_ = S_OK;
+
+  // Encoder GPU. L'oggetto è del solo thread di cattura (Stop lo chiude dopo
+  // averlo atteso).
+  std::unique_ptr<MfVideoEncoder> native_encoder_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> native_frame_tex_;
+  bool native_frame_valid_ = false;
+  std::atomic<bool> native_mode_{false};
+  bool gpu_encoder_allowed_ = true;
+  std::atomic<bool> force_keyframe_{false};
+  // Keyframe troppo grande per un messaggio del trasporto: si ripete con
+  // qualità più bassa.
+  std::atomic<bool> shrink_keyframe_{false};
+  int keyframe_shrink_ = 1;
+  int native_open_failures_ = 0;
+  int64_t native_opened_ms_ = 0;
+  adaptive_bitrate::State bitrate_state_;
 
   // Cattura GDI di riserva (VM / driver senza DXGI Desktop Duplication).
   bool gdi_mode_ = false;
+  int gdi_fail_count_ = 0;
   HDC gdi_screen_dc_ = nullptr;
   HDC gdi_mem_dc_ = nullptr;
   HBITMAP gdi_bmp_ = nullptr;
@@ -289,9 +355,13 @@ class VideoPipeline {
   // l'unico a scrivere i campi non atomici usati dall'encoder.
   std::atomic<int> bitrate_request_kbps_{0};
   static constexpr int64_t kKeyframeMinIntervalMs = 600;
+  // Un messaggio del trasporto porta al massimo 255 frammenti (~300 KB): un
+  // frame più grande verrebbe scartato e richiesto all'infinito.
+  static constexpr size_t kMaxFrameBytes = 285u * 1024u;
   static constexpr int64_t kKeyframeGraceMs = 1500;
-  // Parametri del flusso H.264/H.265 (Annex-B).
+  // Uscita H.264/H.265 di ffmpeg: AVI con frame Annex-B (vedi AviStreamParser).
   bool annexb_mode_ = false;
+  AviStreamParser avi_;
   std::vector<uint8_t> parameter_sets_;
   int cap_frames_ = 0;
   double cap_ms_sum_ = 0;
