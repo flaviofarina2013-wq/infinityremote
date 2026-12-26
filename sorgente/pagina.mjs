@@ -1,5 +1,6 @@
 // Contenuto della pagina in una lingua. Lo usa sia build.mjs (HTML italiano già pronto
 // per i motori di ricerca) sia il sito quando si cambia lingua.
+import { CAPITOLI, DURATA } from './js/battito.js';
 export const REPO = 'https://github.com/flaviofarina2013-wq/infinityremote';
 export const RILASCI = REPO + '/releases';
 export const VERSIONE = '2.4.0';
@@ -24,8 +25,7 @@ const LOG = [
 ];
 const cod = s => s.replace(/\[\[(.+?)\]\]/g, '<code>$1</code>');
 const tit = s => s.split(' ').map(p => `<span class="p"><span>${p}</span></span>`).join(' ');
-export const CAPITOLI = [0, 8, 10, 16, 22, 28, 37.35, 42, 46, 50];
-const COPIONE = x => [[x.li, x.qui], [x.tre], [x.p1, x.p1b], [x.p2, x.p2b], [x.p3], [x.diretto, x.cifrato, x.mano], [x.tocchi, x.succede], [x.chiusa, x.server], [x.video, x.audio, x.file, x.pcpc], [x.gratis]].map(v => v.join(' '));
+const COPIONE = x => [[x.li, x.qui], [x.tre], [x.p1, x.p1b], [x.p2, x.p2b], [x.p3], [x.diretto, x.cifrato, x.mano], [x.tocchi, x.succede], [x.chiusa, x.server], [x.video, x.audio, x.file, x.chat, x.lavagna, x.gamepad, x.sedi, x.pcpc], [x.gratis]].map(v => v.join(' '));
 export const copione = t => COPIONE(t.film.spot).map((r, i) => [t.film.capitoli[i], r]);
 const giu = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg>';
 
@@ -82,7 +82,7 @@ export function contenuto(t) {
       <i class="f-attesa" aria-hidden="true"></i>
       <div class="f-comandi">
         <button type="button" class="f-play" aria-label="${t.film.play}" data-play="${t.film.play}" data-pausa="${t.film.pausa}" data-rivedi="${t.film.rivedi}"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-play" d="M4 2h2v2h2v2h2v1h2v2h-2v1H8v2H6v2H4z"/><path class="i-pausa" d="M3 2h4v12H3zM9 2h4v12H9z"/></svg></button>
-        <div class="f-linea"><input class="f-tempo" type="range" min="0" max="56" step="0.1" value="0" aria-label="${t.film.tempo}"><ol class="f-capitoli" aria-hidden="true">${CAPITOLI.map((c, i) => `<li data-t="${c}" style="--t:${(c / 56).toFixed(4)}"><span class="nascosto">${t.film.capitoli[i]}</span></li>`).join('')}</ol></div>
+        <div class="f-linea"><input class="f-tempo" type="range" min="0" max="${DURATA.toFixed(1)}" step="0.1" value="0" aria-label="${t.film.tempo}"><ol class="f-capitoli" aria-hidden="true">${CAPITOLI.map((c, i) => `<li data-t="${c}" style="--t:${(c / DURATA).toFixed(4)}"><span class="nascosto">${t.film.capitoli[i]}</span></li>`).join('')}</ol></div>
         <button type="button" class="f-audio" aria-pressed="false" aria-label="${t.film.audio}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 5h3l1-1h1V3h1V2h2v12H7v-1H6v-1H5l-1-1H1z"/><path class="i-onde" d="M11 5h1v1h1v4h-1v1h-1zM13 3h1v1h1v8h-1v1h-1v-2h1V5h-1z"/></svg></button>
         <button type="button" class="f-pieno" aria-pressed="false" aria-label="${t.film.pieno}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></svg></button>
       </div>

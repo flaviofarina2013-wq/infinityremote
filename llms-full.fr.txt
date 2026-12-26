@@ -20,9 +20,9 @@ Trois étapes, sur votre réseau. Le PC à contrôler est un PC Windows. Le tél
 
 Après le contact, la vidéo, l'audio et les commandes passent directement entre les deux appareils. Si la connexion directe n'y arrive pas en 0,8 seconde environ, le serveur sert d'intermédiaire.
 
-## Comment ça marche, en 56 secondes
+## Comment ça marche, en une minute
 
-Un spot que votre navigateur dessine image par image. Il n’y a aucune vidéo à télécharger.
+Un spot que votre navigateur dessine image par image, au rythme de la musique. Il n’y a aucune vidéo à télécharger.
 
 - Le PC et vous: Votre PC est là-bas. Vous êtes ici.
 - Trois étapes: Trois étapes.
@@ -32,7 +32,7 @@ Un spot que votre navigateur dessine image par image. Il n’y a aucune vidéo �
 - La connexion: Connexion directe. Chiffrée. L’écran du PC, en main.
 - Gestes et commandes: Vous touchez ici. Ça se passe là-bas.
 - Route barrée: Route barrée ? Le serveur prend le relais.
-- Ce qui passe: Vidéo. Audio. Fichiers. Aussi de PC à PC.
+- Ce qui passe: Vidéo. Audio. Fichiers. Chat. Tableau blanc. Manette. Plusieurs sites. De PC à PC.
 - InfinityRemote: Gratuit. Sans compte.
 
 ## Ce qu'il fait

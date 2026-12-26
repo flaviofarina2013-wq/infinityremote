@@ -20,9 +20,9 @@ Tre passaggi, sulla tua rete. Il PC da controllare è un PC Windows. Il telefono
 
 Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 0,8 secondi, il server fa da tramite.
 
-## Come funziona, in 56 secondi
+## Come funziona, in un minuto
 
-Uno spot che il tuo browser disegna fotogramma per fotogramma. Non c’è nessun video da scaricare.
+Uno spot che il tuo browser disegna fotogramma per fotogramma, a tempo di musica. Non c’è nessun video da scaricare.
 
 - Il PC e tu: Il tuo PC è lì. Tu sei qui.
 - Tre passaggi: Tre passaggi.
@@ -32,7 +32,7 @@ Uno spot che il tuo browser disegna fotogramma per fotogramma. Non c’è nessun
 - Il collegamento: Collegamento diretto. Cifrato. Lo schermo del PC, in mano.
 - Tocchi e comandi: Tocchi qui. Succede lì.
 - Strada chiusa: Strada chiusa? Passa dal server.
-- Che cosa passa: Video. Audio. File. Anche da PC a PC.
+- Che cosa passa: Video. Audio. File. Chat. Lavagna. Gamepad. Più sedi. Da PC a PC.
 - InfinityRemote: Gratis. Senza account.
 
 ## Che cosa fa

@@ -20,9 +20,9 @@ Three steps, on your network. The PC to control runs Windows. The phone and the 
 
 After contact, video, audio and commands go directly between the two devices. If the direct connection does not succeed within about 0.8 seconds, the server relays the traffic.
 
-## How it works, in 56 seconds
+## How it works, in one minute
 
-A commercial your browser draws frame by frame. There is no video to download.
+A commercial your browser draws frame by frame, on the beat. There is no video to download.
 
 - The PC and you: Your PC is there. You are here.
 - Three steps: Three steps.
@@ -32,7 +32,7 @@ A commercial your browser draws frame by frame. There is no video to download.
 - The connection: Direct connection. Encrypted. Your PC screen, in your hand.
 - Touch and control: You tap here. It happens there.
 - Road closed: Road closed? The server steps in.
-- What gets through: Video. Audio. Files. PC to PC, too.
+- What gets through: Video. Audio. Files. Chat. Whiteboard. Gamepad. Many sites. PC to PC.
 - InfinityRemote: Free. No account.
 
 ## What it does
