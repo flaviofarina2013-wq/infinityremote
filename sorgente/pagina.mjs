@@ -2,12 +2,15 @@
 // per i motori di ricerca) sia il sito quando si cambia lingua.
 export const REPO = 'https://github.com/flaviofarina2013-wq/infinityremote';
 export const RILASCI = REPO + '/releases';
-const DL = RILASCI + '/download/v1.9.3/';
+export const VERSIONE = '2.4.0';
+export const DL = RILASCI + `/download/v${VERSIONE}/`;
 export const LINGUE = [['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français']];
 export const IMPRONTE = [
-  '3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67',
-  'f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713',
-  '7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173',
+  '17b01567c3747861a87bcf31a8de9c69181f5d0102fe5dd27e9a763d29d864bc',
+  '2e637d4341e069ad4547b4aa7775e03ad309adf5a44e94826c8eac30a03e5a74',
+  'feaf1db2422bfd40f264017bd3693c821af0447cdef7cb4873121a2e3bf36098',
+  '596086dd188549f062225a1095fb09820b9f577ec46c2569f8970cbf6e2c99cd',
+  '1baade73ff37fd4db14e1a058259fc3e4aff626405353332e08c2ba8ff2974d0',
 ];
 const LOG = [
   ['21:44:30', 'Controller PC registrato! ID: <b>367 ••• 014</b>'],
@@ -24,7 +27,7 @@ const tit = s => s.split(' ').map(p => `<span class="p"><span>${p}</span></span>
 const giu = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg>';
 
 export function testata(t, lingua) {
-  const voci = [['come-funziona', t.nav.comeFunziona], ['funzioni', t.nav.funzioni], ['limiti', t.nav.limiti], ['download', t.nav.download], ['domande', t.nav.domande]];
+  const voci = [['come-funziona', t.nav.comeFunziona], ['funzioni', t.nav.funzioni], ['novita', t.nav.novita], ['limiti', t.nav.limiti], ['download', t.nav.download], ['domande', t.nav.domande]];
   return `
 <a class="salta" href="#contenuto">${t.nav.salta}</a>
 <header class="testata">
@@ -61,8 +64,8 @@ export function contenuto(t) {
       <p class="guida">${t.hero.lead}</p>
     </div>
     <div class="eroe-azioni">
-      <a class="tasto pieno" href="${DL}InfinityRemote-PC-Setup-1.9.3.exe">${giu}<span><b>${t.hero.btnWin}</b><small>${t.hero.btnWinSub}</small></span></a>
-      <a class="tasto" href="${DL}InfinityRemote-Telefono-1.9.3.apk">${giu}<span><b>${t.hero.btnAnd}</b><small>${t.hero.btnAndSub}</small></span></a>
+      <a class="tasto pieno" href="${DL}InfinityRemote-PC-Setup-${VERSIONE}.exe">${giu}<span><b>${t.hero.btnWin}</b><small>${t.hero.btnWinSub}</small></span></a>
+      <a class="tasto" href="${DL}InfinityRemote-Telefono-${VERSIONE}.apk">${giu}<span><b>${t.hero.btnAnd}</b><small>${t.hero.btnAndSub}</small></span></a>
       <p class="nota">${t.hero.nota}</p>
     </div>
   </div>
@@ -99,7 +102,7 @@ export function contenuto(t) {
       <h2 id="t-rete">${tit(t.rete.titolo)}</h2>
       <p>${t.come.dopo}</p>
       <fieldset class="scelta" id="modi"><legend>${t.rete.modi}</legend>
-        ${t.rete.m.map((n, i) => `<label><input type="radio" name="modo" value="${i}"${i ? '' : ' checked'}><span>${n}${i ? ` <small>${t.rete.beta}</small>` : ''}</span></label>`).join('')}
+        ${t.rete.m.map((n, i) => `<label><input type="radio" name="modo" value="${i}"${i ? '' : ' checked'}><span>${n}</span></label>`).join('')}
       </fieldset>
       <button class="tasto pieno" id="taglia" type="button" data-taglia="${t.rete.taglia}" data-ripristina="${t.rete.ripristina}">${t.rete.taglia}</button>
       <p class="stato" id="stato-rete" role="status">${t.rete.diretto}</p>
@@ -144,6 +147,14 @@ export function contenuto(t) {
   ${lab(6, `<div class="leve"><label><input type="checkbox" id="upnp"><span></span>${l.fuori.upnp}</label><label><input type="checkbox" id="cgnat"><span></span>${l.fuori.cgnat}</label></div>
     <p class="stato" id="stato-porta" role="status">${l.fuori.chiusa}</p>`,
     `<div class="porta" id="porta" data-stato="chiusa"><canvas aria-hidden="true"></canvas><span>${l.fuori.internet}</span><span>${l.fuori.router}<br>UDP 21116</span><span>${l.fuori.pc}</span></div>`, 'giro')}
+  <div class="altro"><h3>${tit(t.funzioni.altroTitolo)}</h3>
+    <dl>${t.funzioni.altro.map(v => `<div><dt>${v.dt}</dt><dd>${v.dd}</dd></div>`).join('')}</dl></div>
+</section>
+
+<section id="novita" class="novita" data-campo="cobalto" aria-labelledby="t-nov">
+  <header class="capo"><h2 id="t-nov">${tit(t.novita.titolo)}</h2><p>${t.novita.intro}</p></header>
+  <ol>${t.novita.versioni.map(v => `<li><div><h3>${v.v}</h3><p>${v.data}</p></div><ul>${v.cose.map(c => `<li>${c}</li>`).join('')}</ul></li>`).join('')}</ol>
+  <p><a href="${REPO}/blob/main/CHANGELOG.md">${t.novita.tutte}</a></p>
 </section>
 
 <section id="gioco" class="gioca" data-campo="cobalto" aria-labelledby="t-gio">
@@ -170,11 +181,11 @@ export function contenuto(t) {
 <section id="download" class="scarica" data-campo="cobalto" aria-labelledby="t-dl">
   <div class="duo"><header><h2 id="t-dl">${tit(t.download.titolo)}</h2><p>${t.download.intro}</p></header><div class="zona zona-scarica" data-zona="scarica" aria-hidden="true"></div></div>
   <ul class="file">${t.download.righe.map((r, i) => `<li>
-    <a href="${DL}${r.nome}"><strong>${['Windows', 'Windows portable', 'Android'][i]}</strong><span class="nome">${r.nome}</span><span class="desc">${r.desc}</span><span class="dim">${r.dim}</span>${giu}</a></li>`).join('')}</ul>
+    <a href="${DL}${r.nome}"><strong>${['Windows', 'Windows portable', 'Android', 'Android ZIP', 'Server'][i]}</strong><span class="nome">${r.nome}</span><span class="desc">${r.desc}</span><span class="dim">${r.dim}</span>${giu}</a></li>`).join('')}</ul>
   <div class="dopo"><p>${t.download.dopo}</p>
   <details><summary>${t.download.impronteSummary}</summary>
     <dl class="impronte">${t.download.righe.map((r, i) => `<div><dt>${r.nome}</dt><dd>${IMPRONTE[i]}</dd><button type="button" class="copia" data-copia="${IMPRONTE[i]}" data-fatto="${t.download.copiata}">${t.download.copia}</button></div>`).join('')}</dl>
-    <p>${t.download.impronteCome} <code>Get-FileHash .\\InfinityRemote-PC-Setup-1.9.3.exe -Algorithm SHA256</code></p>
+    <p>${t.download.impronteCome} <code>Get-FileHash .\\InfinityRemote-PC-Setup-${VERSIONE}.exe -Algorithm SHA256</code></p>
   </details>
   <p><a href="${RILASCI}">${t.hero.linkVersioni}</a></p></div>
 </section>

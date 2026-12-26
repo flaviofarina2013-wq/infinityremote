@@ -1,14 +1,14 @@
 # InfinityRemote (Controllo Remoto): texte complet du site
 
-> Contrôlez un PC Windows depuis le téléphone ou depuis un autre PC. InfinityRemote affiche l'écran du PC sur le téléphone, avec l'audio, la souris et le clavier. Le serveur qui met les deux appareils en contact, c'est vous qui le lancez, sur votre PC : la vidéo passe par votre réseau. Aucun compte nécessaire.
+> Contrôlez un PC Windows depuis le téléphone ou depuis un autre PC. InfinityRemote affiche l'écran du PC sur le téléphone ou sur un autre PC, avec l'audio, la souris, le clavier et les fichiers. La connexion est chiffrée. Le serveur qui met les appareils en contact, c'est vous qui le lancez, sur votre PC, et aucun compte n'est nécessaire.
 
 - Site: https://flaviofarina2013-wq.github.io/infinityremote/?lang=fr
 - Code: https://github.com/flaviofarina2013-wq/infinityremote
 - Versions: https://github.com/flaviofarina2013-wq/infinityremote/releases
-- Site mis à jour le 25 décembre 2026.
+- Site mis à jour le 26 décembre 2026.
 - Autres langues: [Italiano](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.txt), [English](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.en.txt), [Español](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.es.txt)
 
-Version bêta. L'APK est signé avec la clé de débogage : convient pour les essais, pas pour la distribution.
+Vous avez déjà une version précédente ? Installez la 2.4.0 par-dessus, sur le PC et sur le téléphone.
 
 ## Fonctionnement
 
@@ -18,37 +18,86 @@ Trois étapes, sur votre réseau. Le PC à contrôler est un PC Windows. Le tél
 2. Ouvrez l'application sur le PC: Ouvrez InfinityRemote PC (Host). Le PC s'enregistre et affiche un ID à 9 chiffres. Si vous voulez, définissez un mot de passe. (ID à 9 chiffres)
 3. Saisissez l'ID sur le téléphone: Installez l'application Téléphone, saisissez l'ID du PC et appuyez sur CONNECTER AU PC. Le bureau du PC s'affiche à l'écran. (Android 7.0 ou version ultérieure)
 
-Après le contact, la vidéo, l'audio et les commandes passent directement entre les deux appareils. Si la connexion directe n'y arrive pas en 2,5 secondes environ, le serveur sert d'intermédiaire.
+Après le contact, la vidéo, l'audio et les commandes passent directement entre les deux appareils. Si la connexion directe n'y arrive pas en 0,8 seconde environ, le serveur sert d'intermédiaire.
 
 ## Ce qu'il fait
 
-Voici les fonctions de la version 1.9.3.
+Voici les fonctions de la version 2.4.0.
 
-- Vidéo: 1920×1080 avec H.264, H.265, VP9 et AV1. L'encodage utilise la carte graphique (AMD, NVIDIA, Intel) et passe au logiciel si elle n'est pas disponible.
+- Vidéo: 1920×1080 jusqu'à 60 fps avec H.264, H.265, VP9 et AV1. L'encodage utilise la carte graphique (AMD, NVIDIA, Intel) et passe au logiciel si elle n'est pas disponible. Si le réseau est lent, la qualité et les fps baissent, pas la résolution.
 - Audio: L'audio du système du PC arrive sur le téléphone en AAC, avec environ 21 ms de latence.
 - Souris et clavier: Tactile ou pavé tactile, clic droit, défilement et clavier. Zoom à deux doigts jusqu’à 4×. Le pointeur se règle en forme, taille et couleur.
 - Réseau: Connexion directe entre les deux appareils, sur UDP. Si elle échoue, le trafic passe par le serveur (relais KCP).
-- Trois connexions: Téléphone → PC, PC → PC et PC → téléphone. Les deux dernières sont en bêta.
-- Accès: Chaque PC a un ID à 9 chiffres et peut avoir un mot de passe. Le contrôleur envoie seulement l'empreinte SHA-256 du mot de passe, pas le mot de passe.
+- Trois connexions: Téléphone → PC, PC → PC et PC → téléphone.
+- Accès: Chaque PC a un ID à 9 chiffres et peut avoir un mot de passe : le contrôleur n'envoie que son empreinte SHA-256. La session est chiffrée et, avec le mot de passe, également vérifiée.
 - Hors de chez vous: Avec l'option `--upnp`, le serveur ouvre le port UDP 21116 sur le routeur (UPnP ou NAT-PMP) et vérifie qu'il est joignable depuis Internet.
+- Fichiers et dossiers: Copie dans les deux sens. Un transfert interrompu reprend là où il s'était arrêté et ne bloque pas la vidéo.
+- Entreprises et sites: Une fiche par client, avec les appareils allumés ou éteints, le temps des sessions et un rapport avec les montants.
+- Chat et tableau blanc: Écrivez à la personne devant le PC et dessinez sur son écran.
+- Outils pour le PC: État et programmes ouverts, commandes enregistrées, ligne de commande, verrouillage, redémarrage et allumage à distance.
+- Sécurité: Code en deux étapes, confirmation à chaque connexion, autorisations, appareils bloqués et journal des accès.
+- De PC à PC: Enregistrement de la session, captures d'écran et ports réseau redirigés.
+- Reconnexion: Si le réseau tombe, la session reprend toute seule. Après un redémarrage, elle repart dès que l'application se rouvre sur le PC.
+- Sept langues: Italien, anglais, espagnol, français, allemand, portugais et roumain.
+
+## Ce qui a changé
+
+La 2.4.0 réunit aussi trois versions de travail jamais publiées. Si vous venez de la 1.9.3, vous recevez tout en une seule mise à jour.
+
+### 2.4.0 (26 décembre 2026)
+
+- Fiches d'entreprise avec contact, tarif, sites, temps des sessions et rapport à exporter.
+- Tableau blanc, état du PC, fermeture des programmes, touches Windows et commandes enregistrées.
+- Code en deux étapes, confirmation à chaque connexion, appareils bloqués, nouveau mot de passe après chaque session.
+- Reconnexion automatique et pastilles allumé/éteint dans le carnet d'adresses.
+- Corrigés : les ralentissements avec la fenêtre réduite et les fichiers lents en Wi-Fi instable.
+
+### 2.3.0 (25 décembre 2026, version de travail)
+
+- Sessions chiffrées.
+- Fichiers et dossiers, chat, carnet d'adresses par site, affichage seul, écran privé, ligne de commande.
+- Enregistrement, captures et ports réseau depuis le PC.
+- AV1 ne reste plus à 0 fps et les touches de volume du téléphone fonctionnent.
+
+### 2.2.0 (25 décembre 2026, version de travail)
+
+- Connexion en 35 ms environ sur le réseau local et 0,8 s en passant par le serveur.
+- Environ 59 fps en 1920×1080 avec 4 Mbps, mesurés entre deux programmes sur le même PC.
+- Sept langues, interface revue et APK de 150 à 34 Mo.
+
+### 2.1.1 (19 décembre 2026, version de travail)
+
+- Sessions plus solides : la fermeture arrive des deux côtés et les demandes en double n'interrompent rien.
+- Capture de l'écran même avec le Bureau à distance actif. Manette reliée au téléphone.
+
+### 1.9.3 (17 décembre 2026)
+
+- Corrections de la vidéo, du décodeur du téléphone et du passage par le serveur.
+
+### 1.9.2 (15 décembre 2026)
+
+- Encodage avec les cartes graphiques NVIDIA, Intel et AMD.
 
 ## Ce qu'il ne fait pas
 
-Par rapport à TeamViewer, AnyDesk et RustDesk, il a moins de fonctions et aucun service géré : le serveur, c'est vous qui le lancez. Voici le reste.
+Contrairement à TeamViewer et AnyDesk, il n'y a pas de service géré : le serveur, c'est vous qui le lancez. Voici les limites de la 2.4.0.
 
-- C'est une bêta: Les versions publiées sont préliminaires. La liaison téléphone → PC est la plus testée. PC → PC et PC → téléphone sont encore à l’essai.
-- L'APK est signé avec la clé de débogage: Cela convient pour les essais. Un APK avec une autre clé ne met pas à jour celui déjà installé : Android demande de désinstaller la version précédente, qui perd ses données.
-- Le trafic n'est pas chiffré: Vidéo, audio et commandes circulent en clair. Utilisez-le sur des réseaux de confiance. Pour vous connecter de l'extérieur, passez par un VPN.
+- Il n'a pas de signature officielle: L'APK utilise la clé de débogage et les programmes Windows ne sont pas signés. Au premier lancement, Android et Windows demandent une confirmation de plus.
 - Windows et Android uniquement: Le PC à contrôler est sous Windows. Le contrôleur est Android ou un autre PC Windows. Il n'y a pas de version pour macOS, iOS ou Linux.
 - De l'extérieur, cela ne marche pas toujours: Si le fournisseur d'accès utilise le CGNAT, le port reste fermé. Il faut une IP publique, un serveur externe ou un VPN maillé.
+- Il manque quelques fonctions: Pas d'appels vocaux, d'impression à distance ni de Ctrl+Alt+Suppr. L'écran de verrouillage de Windows ne peut pas être contrôlé.
+- Il faut mettre à jour les deux côtés: Si un côté garde une ancienne version, la session n'est pas chiffrée et les fichiers, le chat et les outils n'apparaissent pas.
+- Les essais ne couvrent pas tout: Le téléphone a été testé sur un émulateur. Le chiffrement utilise des algorithmes standard, mais aucun expert externe n'a vérifié le code.
 
-## Téléchargez la 1.9.3
+## Téléchargez la 2.4.0
 
-Bêta publiée le 17 décembre 2026. Les fichiers sont sur GitHub Releases.
+Publiée le 26 décembre 2026. Les fichiers sont sur GitHub Releases.
 
-- [InfinityRemote-PC-Setup-1.9.3.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe) (38,1 Mo): Windows 64 bits. Programme d'installation avec l'application PC Host et le serveur. SHA-256: `3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67`
-- [InfinityRemote-PC-Portable-1.9.3.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip) (50,0 Mo): Windows 64 bits. Version portable, sans installation et sans serveur. SHA-256: `f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713`
-- [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk) (150,5 Mo): Android 7.0 ou version ultérieure. Signé avec la clé de débogage. SHA-256: `7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173`
+- [InfinityRemote-PC-Setup-2.4.0.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Setup-2.4.0.exe) (38,8 Mo): Windows 64 bits. Programme d'installation avec l'application PC et le serveur. SHA-256: `17b01567c3747861a87bcf31a8de9c69181f5d0102fe5dd27e9a763d29d864bc`
+- [InfinityRemote-PC-Portable-2.4.0.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Portable-2.4.0.zip) (50,8 Mo): Windows 64 bits. Version portable, sans installation et sans serveur. SHA-256: `2e637d4341e069ad4547b4aa7775e03ad309adf5a44e94826c8eac30a03e5a74`
+- [InfinityRemote-Telefono-2.4.0.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.apk) (36,0 Mo): Android 7.0 ou version ultérieure. S'installe par-dessus la version précédente. SHA-256: `feaf1db2422bfd40f264017bd3693c821af0447cdef7cb4873121a2e3bf36098`
+- [InfinityRemote-Telefono-2.4.0.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.zip) (36,0 Mo): Le même APK dans un ZIP, pour l'envoyer par WhatsApp, qui n'ouvre pas les APK. SHA-256: `596086dd188549f062225a1095fb09820b9f577ec46c2569f8970cbf6e2c99cd`
+- [InfinityRemote-Server-2.4.0.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Server-2.4.0.exe) (0,5 Mo): Windows 64 bits. Le serveur seul, pour le mettre sur un autre PC. SHA-256: `1baade73ff37fd4db14e1a058259fc3e4aff626405353332e08c2ba8ff2974d0`
 
 Après l'installation, démarrez d'abord Server Rendez-vous, puis InfinityRemote PC (Host) depuis le menu Démarrer. Windows demande l'autorisation pour le pare-feu : autorisez les connexions UDP entrantes sur le réseau privé.
 
@@ -61,6 +110,14 @@ Oui. Pas de compte, d'abonnement ni d'achat. Les versions pour Windows et Androi
 ### Faut-il un compte ?
 
 Non. Le PC affiche un ID à 9 chiffres et, si vous voulez, un mot de passe. Le téléphone s'y connecte avec ceux-ci.
+
+### La connexion est-elle chiffrée ?
+
+Oui, à partir de la 2.3.0, si les deux appareils sont à jour. Elle utilise X25519 et ChaCha20-Poly1305, avec de nouvelles clés à chaque session. Sans mot de passe, les deux écrans affichent un code à 6 chiffres à comparer.
+
+### Comment mettre à jour ?
+
+Téléchargez les nouveaux fichiers et installez-les par-dessus ceux que vous avez, sur le PC et sur le téléphone. Inutile de désinstaller. Mettez aussi à jour le serveur pour voir quels appareils sont allumés.
 
 ### Peut-on l'utiliser depuis l'extérieur ?
 

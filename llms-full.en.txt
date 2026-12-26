@@ -1,14 +1,14 @@
 # InfinityRemote (Controllo Remoto): full text of the site
 
-> Control a Windows PC from your phone or from another PC. InfinityRemote brings the PC screen to your phone, with audio, mouse and keyboard. The server that connects the two devices runs on your own PC: video travels over your network. No account needed.
+> Control a Windows PC from your phone or from another PC. InfinityRemote brings the PC screen to your phone or to another PC, with audio, mouse, keyboard and files. The connection is encrypted. The server that puts the devices in touch runs on your own PC, and no account is needed.
 
 - Site: https://flaviofarina2013-wq.github.io/infinityremote/?lang=en
 - Code: https://github.com/flaviofarina2013-wq/infinityremote
 - Releases: https://github.com/flaviofarina2013-wq/infinityremote/releases
-- Site updated on 25 December 2026.
+- Site updated on 26 December 2026.
 - Other languages: [Italiano](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.txt), [Español](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.es.txt), [Français](https://flaviofarina2013-wq.github.io/infinityremote/llms-full.fr.txt)
 
-Beta version. The APK is signed with the debug key: fine for testing, not for distribution.
+Already have an earlier version? Install 2.4.0 over it, on both the PC and the phone.
 
 ## How it works
 
@@ -18,37 +18,86 @@ Three steps, on your network. The PC to control runs Windows. The phone and the 
 2. Open the app on the PC: Open InfinityRemote PC (Host). The PC registers and shows a 9-digit ID. If you like, set a password. (9-digit ID)
 3. Enter the ID on the phone: Install the Phone app, type the PC ID and press CONNECT TO PC. The PC desktop appears on the screen. (Android 7.0 or later)
 
-After contact, video, audio and commands go directly between the two devices. If the direct connection does not succeed within about 2.5 seconds, the server relays the traffic.
+After contact, video, audio and commands go directly between the two devices. If the direct connection does not succeed within about 0.8 seconds, the server relays the traffic.
 
 ## What it does
 
-These are the features of version 1.9.3.
+These are the features of version 2.4.0.
 
-- Video: 1920×1080 with H.264, H.265, VP9 and AV1. Encoding uses the graphics card (AMD, NVIDIA, Intel) and falls back to software if unavailable.
+- Video: 1920×1080 at up to 60 fps with H.264, H.265, VP9 and AV1. Encoding uses the graphics card (AMD, NVIDIA, Intel) and falls back to software if unavailable. On a slow network quality and fps drop, not the resolution.
 - Audio: The PC system audio reaches the phone in AAC, with about 21 ms latency.
 - Mouse and keyboard: Touch or trackpad, right click, scrolling and keyboard. Two-finger zoom up to 4×. The pointer can be changed in shape, size and colour.
 - Network: Direct connection between the two devices, over UDP. If it fails, traffic goes through the server (KCP relay).
-- Three connections: Phone → PC, PC → PC and PC → phone. The last two are in beta.
-- Access: Each PC has a 9-digit ID and can have a password. The controller sends only the SHA-256 fingerprint of the password, not the password.
+- Three connections: Phone → PC, PC → PC and PC → phone.
+- Access: Each PC has a 9-digit ID and can have a password: the controller sends only its SHA-256 fingerprint. The session is encrypted and, with a password, also verified.
 - Away from home: With the `--upnp` option the server opens UDP port 21116 on the router (UPnP or NAT-PMP) and checks that it is reachable from the Internet.
+- Files and folders: Copy both ways. An interrupted transfer picks up where it stopped and never holds up the video.
+- Companies and sites: A card for each client, with devices on or off, session time and a report with the amounts.
+- Chat and whiteboard: Write to the person at the PC and draw on top of their screen.
+- Tools for the PC: Status and open programs, saved commands, command line, lock, restart and remote power-on.
+- Security: Two-step code, confirmation at every connection, permissions, blocked devices and an access log.
+- From PC to PC: Session recording, screenshots and forwarded network ports.
+- Reconnection: If the network drops, the session resumes by itself. After a restart it picks up as soon as the app reopens on the PC.
+- Seven languages: Italian, English, Spanish, French, German, Portuguese and Romanian.
+
+## What has changed
+
+Version 2.4.0 also brings together three work builds that were never published. Coming from 1.9.3, you get everything in a single update.
+
+### 2.4.0 (26 December 2026)
+
+- Company cards with contact, rate, sites, session time and a report to export.
+- Whiteboard, PC status, closing programs, Windows keys and saved commands.
+- Two-step code, confirmation at every connection, blocked devices, new password after each session.
+- Automatic reconnection and on/off dots in the address book.
+- Fixed the slowdown with the window minimised and slow files on unstable Wi-Fi.
+
+### 2.3.0 (25 December 2026, work build)
+
+- Encrypted sessions.
+- Files and folders, chat, address book by site, view only, private screen, command line.
+- Recording, screenshots and network ports from the PC.
+- AV1 no longer stuck at 0 fps, and the phone volume keys work.
+
+### 2.2.0 (25 December 2026, work build)
+
+- Connects in about 35 ms on a local network and 0.8 s through the server.
+- About 59 fps at 1920×1080 with 4 Mbps, measured between two programs on the same PC.
+- Seven languages, a revised interface and the APK down from 150 to 34 MB.
+
+### 2.1.1 (19 December 2026, work build)
+
+- Sturdier sessions: closing reaches both sides, and duplicate requests interrupt nothing.
+- Screen capture also while Remote Desktop is active. Gamepad connected to the phone.
+
+### 1.9.3 (17 December 2026)
+
+- Fixes to video, the phone decoder and the switch to the server.
+
+### 1.9.2 (15 December 2026)
+
+- Encoding on NVIDIA, Intel and AMD graphics cards.
 
 ## What it does not do
 
-Compared with TeamViewer, AnyDesk and RustDesk it has fewer features and no managed service: you start the server yourself. Here is the rest.
+Unlike TeamViewer and AnyDesk there is no managed service: you start the server yourself. These are the limits of 2.4.0.
 
-- It is a beta: Published versions are pre-release. Phone → PC is the most tested link. PC → PC and PC → phone are still being tested.
-- The APK is signed with the debug key: It is fine for testing. An APK with a different key does not update the installed one: Android asks you to uninstall the previous version, which loses its data.
-- Traffic is not encrypted: Video, audio and commands travel in clear text. Use it on networks you trust. To connect from outside, go through a VPN.
+- It has no official signature: The APK uses the debug key and the Windows programs are not signed. At first launch Android and Windows ask for one more confirmation.
 - Windows and Android only: The PC to control is Windows. The controller is Android or another Windows PC. There are no versions for macOS, iOS or Linux.
 - From outside it does not always work: If your provider uses CGNAT the port stays closed. You need a public IP, an external server or a mesh VPN.
+- Some features are missing: No voice calls, remote printing or Ctrl+Alt+Del. The Windows lock screen cannot be controlled.
+- Both sides need updating: If one side keeps an old version, the session is not encrypted and files, chat and tools do not appear.
+- Testing does not cover everything: The phone was tested on an emulator. Encryption uses standard algorithms, but no outside expert has reviewed the code.
 
-## Download 1.9.3
+## Download 2.4.0
 
-Beta released on 17 December 2026. Files are on GitHub Releases.
+Released on 26 December 2026. Files are on GitHub Releases.
 
-- [InfinityRemote-PC-Setup-1.9.3.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe) (38.1 MB): Windows 64-bit. Installer with the PC Host app and the server. SHA-256: `3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67`
-- [InfinityRemote-PC-Portable-1.9.3.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip) (50.0 MB): Windows 64-bit. Portable version, no installation and no server. SHA-256: `f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713`
-- [InfinityRemote-Telefono-1.9.3.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk) (150.5 MB): Android 7.0 or later. Signed with the debug key. SHA-256: `7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173`
+- [InfinityRemote-PC-Setup-2.4.0.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Setup-2.4.0.exe) (38.8 MB): Windows 64-bit. Installer with the PC app and the server. SHA-256: `17b01567c3747861a87bcf31a8de9c69181f5d0102fe5dd27e9a763d29d864bc`
+- [InfinityRemote-PC-Portable-2.4.0.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Portable-2.4.0.zip) (50.8 MB): Windows 64-bit. Portable version, no installation and no server. SHA-256: `2e637d4341e069ad4547b4aa7775e03ad309adf5a44e94826c8eac30a03e5a74`
+- [InfinityRemote-Telefono-2.4.0.apk](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.apk) (36.0 MB): Android 7.0 or later. Installs over the previous version. SHA-256: `feaf1db2422bfd40f264017bd3693c821af0447cdef7cb4873121a2e3bf36098`
+- [InfinityRemote-Telefono-2.4.0.zip](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.zip) (36.0 MB): The same APK inside a ZIP, for sending over WhatsApp, which does not open APKs. SHA-256: `596086dd188549f062225a1095fb09820b9f577ec46c2569f8970cbf6e2c99cd`
+- [InfinityRemote-Server-2.4.0.exe](https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Server-2.4.0.exe) (0.5 MB): Windows 64-bit. Just the server, to run it on another PC. SHA-256: `1baade73ff37fd4db14e1a058259fc3e4aff626405353332e08c2ba8ff2974d0`
 
 After setup, start Server Rendez-vous first, then InfinityRemote PC (Host) from the Start menu. Windows asks for firewall permission: allow inbound UDP connections on the private network.
 
@@ -61,6 +110,14 @@ Yes. There are no accounts, subscriptions or purchases. Windows and Android vers
 ### Do I need an account?
 
 No. The PC shows a 9-digit ID and, if you want, a password. The phone connects with those.
+
+### Is the connection encrypted?
+
+Yes, from 2.3.0 onwards, if both devices are up to date. It uses X25519 and ChaCha20-Poly1305, with new keys for every session. Without a password, the two screens show a 6-digit code to compare.
+
+### How do I update?
+
+Download the new files and install them over the ones you have, on the PC and on the phone. There is no need to uninstall. Update the server too, to see which devices are on.
 
 ### Can I use it from outside my home?
 

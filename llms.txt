@@ -1,14 +1,16 @@
 # InfinityRemote (Controllo Remoto)
 
-> InfinityRemote, chiamato anche Controllo Remoto, è un programma gratuito per controllare un PC Windows da un telefono Android o da un altro PC, con video, audio, mouse e tastiera. Funziona sulla rete locale e, aprendo la porta UDP 21116, anche da fuori casa. Il server lo avvia l'utente sul proprio PC e non serve un account.
+> InfinityRemote, chiamato anche Controllo Remoto, è un programma gratuito per controllare un PC Windows da un telefono Android o da un altro PC, con video, audio, file, mouse e tastiera. Il collegamento è cifrato. Funziona sulla rete locale e, aprendo la porta UDP 21116, anche da fuori casa. Il server lo avvia l'utente sul proprio PC e non serve un account.
 
-- Ultima versione: 1.9.3, beta (pre-release), pubblicata il 17 dicembre 2026
+- Ultima versione: 2.4.0, pubblicata il 26 dicembre 2026
 - Piattaforme: Windows 64 bit e Android 7.0 o successivo. Non ci sono versioni per macOS, iOS o Linux
 - Prezzo: gratuito, senza account, abbonamenti o acquisti
 - Video: 1920×1080 con H.264, H.265, VP9 e AV1. Audio del PC in AAC, circa 21 ms di latenza
 - Rete: collegamento diretto su UDP; se non riesce, passa dal server (relay KCP)
-- Collegamenti: telefono → PC (il più provato), PC → PC e PC → telefono (beta)
-- Limite importante: il traffico non è cifrato, quindi va usato su reti fidate
+- Collegamenti: telefono → PC, PC → PC e PC → telefono
+- Sicurezza: sessioni cifrate (X25519, ChaCha20-Poly1305) se tutti e due i dispositivi hanno la 2.4.0; password, codice in due passaggi, conferma a ogni connessione
+- Funzioni: file e cartelle, chat, lavagna, rubrica per aziende e sedi, stato del PC, riga di comando, registrazione dal PC
+- Limiti: APK con chiave di debug e programmi Windows non firmati; niente chiamate vocali, stampa remota e Ctrl+Alt+Canc; nessun servizio gestito
 - Lingue del sito: italiano, inglese, spagnolo e francese
 - Accesso: i testi qui sotto sono pubblici, senza login né captcha
 - Parole chiave: controllo remoto, desktop remoto, accesso remoto, assistenza remota, PC da telefono, Android, Windows, LAN, P2P, relay KCP, alternativa gratuita a TeamViewer, AnyDesk e RustDesk
@@ -21,6 +23,7 @@
 
 ## Progetto
 - [README](https://raw.githubusercontent.com/flaviofarina2013-wq/infinityremote/main/README.md): installazione, uso, diagnostica e compilazione
+- [Novità](https://raw.githubusercontent.com/flaviofarina2013-wq/infinityremote/main/CHANGELOG.md): che cosa è cambiato in ogni versione
 - [Protocollo](https://raw.githubusercontent.com/flaviofarina2013-wq/infinityremote/main/PROTOCOL.md): formato dei pacchetti
 - [Repository](https://github.com/flaviofarina2013-wq/infinityremote): codice del server, dell'app PC e dell'app Telefono
 - [Versioni](https://github.com/flaviofarina2013-wq/infinityremote/releases): file da scaricare

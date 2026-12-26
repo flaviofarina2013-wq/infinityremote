@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>InfinityRemote – Controllo remoto PC gratuito per Windows e Android</title>
-  <meta name="description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera sulla tua rete, senza account. Download gratuito per Windows e Android.">
+  <meta name="description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, file, mouse e tastiera con collegamento cifrato, senza account. Download gratuito per Windows e Android.">
   <meta name="keywords" content="controllo remoto, controllo remoto PC, desktop remoto, accesso remoto, assistenza remota, PC remoto da telefono, controllo remoto Android, controllo remoto Windows, telefono controlla PC, PC controlla PC, video H.264, H.265, VP9, AV1, audio AAC, mouse e tastiera da remoto, P2P, relay KCP, LAN, alternativa gratuita TeamViewer, alternativa AnyDesk, alternativa RustDesk, InfinityRemote, Controllo Remoto">
   <meta name="author" content="flaviofarina2013-wq">
   <meta name="robots" content="index, follow">
@@ -68,7 +68,7 @@
         "about": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#software" },
         "inLanguage": "it",
         "datePublished": "2026-12-18",
-        "dateModified": "2026-12-25",
+        "dateModified": "2026-12-26",
         "keywords": [
           "controllo remoto", "controllo remoto PC", "desktop remoto", "accesso remoto",
           "assistenza remota", "controllo remoto Android", "controllo remoto Windows",
@@ -84,7 +84,8 @@
         "operatingSystem": ["Windows", "Android"],
         "applicationCategory": "UtilitiesApplication",
         "applicationSubCategory": "Remote Desktop Software",
-        "softwareVersion": "1.9.3",
+        "softwareVersion": "2.4.0",
+        "releaseNotes": "https://github.com/flaviofarina2013-wq/infinityremote/blob/main/CHANGELOG.md",
         "isAccessibleForFree": true,
         "inLanguage": "it",
         "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
@@ -99,7 +100,11 @@
           "Audio del PC con WASAPI loopback in AAC-LC",
           "Controllo di mouse e tastiera da remoto",
           "Collegamento P2P diretto in LAN con relay KCP automatico",
-          "Modalita LAN e accesso da fuori casa con UPnP o NAT-PMP"
+          "Modalità LAN e accesso da fuori casa con UPnP o NAT-PMP",
+          "Sessioni cifrate, codice in due passaggi e conferma a ogni connessione",
+          "Trasferimento di file e cartelle con ripresa",
+          "Rubrica per aziende e sedi con tempo delle sessioni",
+          "Chat, lavagna, stato del PC e riga di comando"
         ],
         "keywords": [
           "controllo remoto", "desktop remoto", "accesso remoto", "assistenza remota",
@@ -130,6 +135,14 @@
           },
           {
             "@type": "Question",
+            "name": "Il collegamento di InfinityRemote è cifrato?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Sì, dalla 2.3.0 in poi, se tutti e due i dispositivi sono aggiornati. Usa X25519 e ChaCha20-Poly1305, con chiavi nuove a ogni sessione."
+            }
+          },
+          {
+            "@type": "Question",
             "name": "Si può usare InfinityRemote da fuori casa?",
             "acceptedAnswer": {
               "@type": "Answer",
@@ -151,8 +164,8 @@
   </script>
   <script>(function(c){c.add('js');if(!location.hash&&!matchMedia('(prefers-reduced-motion:reduce)').matches){c.add('apertura');setTimeout(function(){c.remove('apertura')},7000)}})(document.documentElement.classList)</script>
   <link rel="preload" href="assets/caratteri/anybody.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="assets/stile-6545cb69.css">
-  <script type="module" src="assets/app-HQM25WWQ.js"></script>
+  <link rel="stylesheet" href="assets/stile-ae5c46fa.css">
+  <script type="module" src="assets/app-7LPADO35.js"></script>
 </head>
 <body>
   <i id="seme" aria-hidden="true"></i>
@@ -164,7 +177,7 @@
     <span>InfinityRemote</span>
   </a>
   <nav id="menu" aria-label="Principale">
-    <a href="#come-funziona">Come funziona</a><a href="#funzioni">Funzioni</a><a href="#limiti">Limiti</a><a href="#download">Download</a><a href="#domande">Domande</a>
+    <a href="#come-funziona">Come funziona</a><a href="#funzioni">Funzioni</a><a href="#novita">Novità</a><a href="#limiti">Limiti</a><a href="#download">Download</a><a href="#domande">Domande</a>
     <a href="https://github.com/flaviofarina2013-wq/infinityremote">GitHub</a>
   </nav>
   <div class="lingue" id="lingue">
@@ -180,12 +193,12 @@
   <div class="eroe-testo">
     <div>
       <h1>Controlla un PC Windows dal telefono o da un altro PC.</h1>
-      <p class="guida">InfinityRemote porta lo schermo del PC sul telefono, con audio, mouse e tastiera. Il server che mette in contatto i due dispositivi lo avvii tu, sul tuo PC: il video viaggia sulla tua rete. Non serve un account.</p>
+      <p class="guida">InfinityRemote porta lo schermo del PC sul telefono o su un altro PC, con audio, mouse, tastiera e file. Il collegamento è cifrato. Il server che mette in contatto i dispositivi lo avvii tu, sul tuo PC, e non serve un account.</p>
     </div>
     <div class="eroe-azioni">
-      <a class="tasto pieno" href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg><span><b>Scarica per Windows</b><small>Setup 1.9.3 · 38,1 MB · 64 bit</small></span></a>
-      <a class="tasto" href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg><span><b>Scarica per Android</b><small>APK 1.9.3 · 150,5 MB · Android 7.0+</small></span></a>
-      <p class="nota">Versione beta. L'APK è firmato con la chiave di debug: va bene per provarlo, non per distribuirlo.</p>
+      <a class="tasto pieno" href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Setup-2.4.0.exe"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg><span><b>Scarica per Windows</b><small>Setup 2.4.0 · 38,8 MB · 64 bit</small></span></a>
+      <a class="tasto" href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.apk"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg><span><b>Scarica per Android</b><small>APK 2.4.0 · 36,0 MB · Android 7.0+</small></span></a>
+      <p class="nota">Hai già una versione precedente? Installa la 2.4.0 sopra, sia sul PC sia sul telefono.</p>
     </div>
   </div>
   <p class="invito">Muovi il dito o il mouse sulla scena: il cursore sul PC ti segue.</p>
@@ -219,9 +232,9 @@
   <div class="rete-in">
     <div class="rete-testo">
       <h2 id="t-rete"><span class="p"><span>Prova</span></span> <span class="p"><span>a</span></span> <span class="p"><span>tagliare</span></span> <span class="p"><span>il</span></span> <span class="p"><span>collegamento</span></span></h2>
-      <p>Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 2,5 secondi, il server fa da tramite.</p>
+      <p>Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 0,8 secondi, il server fa da tramite.</p>
       <fieldset class="scelta" id="modi"><legend>Chi controlla che cosa</legend>
-        <label><input type="radio" name="modo" value="0" checked><span>Telefono → PC</span></label><label><input type="radio" name="modo" value="1"><span>PC → PC <small>beta</small></span></label><label><input type="radio" name="modo" value="2"><span>PC → telefono <small>beta</small></span></label>
+        <label><input type="radio" name="modo" value="0" checked><span>Telefono → PC</span></label><label><input type="radio" name="modo" value="1"><span>PC → PC</span></label><label><input type="radio" name="modo" value="2"><span>PC → telefono</span></label>
       </fieldset>
       <button class="tasto pieno" id="taglia" type="button" data-taglia="Taglia il collegamento diretto" data-ripristina="Ripristina il collegamento">Taglia il collegamento diretto</button>
       <p class="stato" id="stato-rete" role="status">Collegamento diretto, su UDP</p>
@@ -229,7 +242,7 @@
     <div class="zona zona-rete" data-zona="rete" aria-hidden="true"></div>
   </div>
   <figure class="log">
-    <figcaption><h3>Il log di una prova vera</h3><p>Estratto dal log di una prova reale tra due PC del 19 dicembre 2026, fatta su una versione di lavoro più recente della 1.9.3 pubblicata. Gli ID sono abbreviati, il resto è riportato com'è.</p></figcaption>
+    <figcaption><h3>Il log di una prova vera</h3><p>Estratto dal log di una prova reale tra due PC del 19 dicembre 2026, fatta con una versione di lavoro. Gli ID sono abbreviati, il resto è riportato com'è.</p></figcaption>
     <pre tabindex="0" aria-label="controller.log"><code><span class="riga"><i>21:44:30</i> Controller PC registrato! ID: <b>367 ••• 014</b></span>
 <span class="riga"><i>21:44:30</i> Invio ConnectReq verso <b>847 ••• 722</b>...</span>
 <span class="riga"><i>21:44:30</i> PunchInit ricevuto da <b>847 ••• 722</b> (SessionId=6)</span>
@@ -242,7 +255,7 @@
 </section>
 
 <section id="funzioni" class="funzioni" data-campo="notte" aria-labelledby="t-fun">
-  <header class="capo"><h2 id="t-fun"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>fa</span></span></h2><p>Queste sono le funzioni della versione 1.9.3.</p></header>
+  <header class="capo"><h2 id="t-fun"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>fa</span></span></h2><p>Queste sono le funzioni della versione 2.4.0.</p></header>
   
   <article class="lab largo">
     <div class="lab-testo"><h3><span class="p"><span>Mouse</span></span> <span class="p"><span>e</span></span> <span class="p"><span>tastiera</span></span></h3><p>Touch oppure trackpad, clic destro, scorrimento e tastiera. Zoom con due dita fino a 4×. Il puntatore si regola per forma, misura e colore.</p></div>
@@ -268,7 +281,7 @@
   </article>
   
   <article class="lab ">
-    <div class="lab-testo"><h3><span class="p"><span>Video</span></span></h3><p>1920×1080 con H.264, H.265, VP9 e AV1. La codifica usa la scheda video (AMD, NVIDIA, Intel) e passa al software se non è disponibile.</p>
+    <div class="lab-testo"><h3><span class="p"><span>Video</span></span></h3><p>1920×1080 fino a 60 fps con H.264, H.265, VP9 e AV1. La codifica usa la scheda video (AMD, NVIDIA, Intel) e passa al software se non è disponibile. Se la rete è lenta calano qualità e fps, non la risoluzione.</p>
     <fieldset class="scelta" id="codec"><legend>Codec</legend><label><input type="radio" name="codec" value="0" checked><span>H.264</span></label><label><input type="radio" name="codec" value="1"><span>H.265</span></label><label><input type="radio" name="codec" value="2"><span>VP9</span></label><label><input type="radio" name="codec" value="3"><span>AV1</span></label></fieldset>
     <dl class="cifre"><div><dt>Blocco più grande</dt><dd id="blocco-max">16 × 16 px</dd></div><div><dt>Blocchi in questa immagine</dt><dd id="blocco-n">–</dd></div></dl>
     <p class="nota">Ogni codec divide l’immagine in blocchi: piccoli dove c’è dettaglio, grandi dove è uniforme. Qui il calcolo è semplificato.</p></div>
@@ -281,7 +294,7 @@
   </article>
   
   <article class="lab ">
-    <div class="lab-testo"><h3><span class="p"><span>Accesso</span></span></h3><p>Ogni PC ha un ID di 9 cifre e può avere una password. Il controller invia solo l'impronta SHA-256 della password, non la password.</p><label class="campo"><span>Scrivi una parola di prova</span><input id="parola" type="text" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" value="infinito"></label><p class="nota">La calcola adesso il tuo browser e non esce da questa pagina. Non usare una password vera.</p></div>
+    <div class="lab-testo"><h3><span class="p"><span>Accesso</span></span></h3><p>Ogni PC ha un ID di 9 cifre e può avere una password: il controller invia solo la sua impronta SHA-256. La sessione è cifrata e, con la password, anche verificata.</p><label class="campo"><span>Scrivi una parola di prova</span><input id="parola" type="text" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" value="infinito"></label><p class="nota">La calcola adesso il tuo browser e non esce da questa pagina. Non usare una password vera.</p></div>
     <div class="lab-demo"><div class="impronta"><p>Sulla rete viaggia solo questa impronta</p><div id="griglia" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><output id="sha" for="parola"></output></div></div>
   </article>
   
@@ -290,6 +303,14 @@
     <p class="stato" id="stato-porta" role="status">Porta UDP 21116 chiusa: da fuori non si entra.</p></div>
     <div class="lab-demo"><div class="porta" id="porta" data-stato="chiusa"><canvas aria-hidden="true"></canvas><span>Internet</span><span>Router<br>UDP 21116</span><span>PC</span></div></div>
   </article>
+  <div class="altro"><h3><span class="p"><span>E</span></span> <span class="p"><span>poi</span></span></h3>
+    <dl><div><dt>File e cartelle</dt><dd>Copia nei due sensi. Un trasferimento interrotto riprende da dove era rimasto e non ferma il video.</dd></div><div><dt>Aziende e sedi</dt><dd>Una scheda per ogni cliente, con dispositivi accesi o spenti, tempo delle sessioni e rapporto con gli importi.</dd></div><div><dt>Chat e lavagna</dt><dd>Scrivi a chi sta davanti al PC e disegna sopra il suo schermo.</dd></div><div><dt>Strumenti per il PC</dt><dd>Stato e programmi aperti, comandi salvati, riga di comando, blocco, riavvio e accensione a distanza.</dd></div><div><dt>Sicurezza</dt><dd>Codice in due passaggi, conferma a ogni connessione, permessi, dispositivi bloccati e registro degli accessi.</dd></div><div><dt>Da PC a PC</dt><dd>Registrazione della sessione, schermate e porte di rete inoltrate.</dd></div><div><dt>Riconnessione</dt><dd>Se cade la rete, la sessione riparte da sola. Dopo un riavvio riprende appena l'app si riapre sul PC.</dd></div><div><dt>Sette lingue</dt><dd>Italiano, inglese, spagnolo, francese, tedesco, portoghese e rumeno.</dd></div></dl></div>
+</section>
+
+<section id="novita" class="novita" data-campo="cobalto" aria-labelledby="t-nov">
+  <header class="capo"><h2 id="t-nov"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>è</span></span> <span class="p"><span>cambiato</span></span></h2><p>La 2.4.0 raccoglie anche tre versioni di lavoro mai pubblicate. Se arrivi dalla 1.9.3, trovi tutto in un solo aggiornamento.</p></header>
+  <ol><li><div><h3>2.4.0</h3><p>26 dicembre 2026</p></div><ul><li>Schede delle aziende con referente, tariffa, sedi, tempo delle sessioni e rapporto da esportare.</li><li>Lavagna, stato del PC, chiusura dei programmi, tasti di Windows e comandi salvati.</li><li>Codice in due passaggi, conferma a ogni connessione, dispositivi bloccati, password nuova dopo ogni sessione.</li><li>Riconnessione automatica e pallini acceso/spento nella rubrica.</li><li>Corretti i rallentamenti con la finestra ridotta a icona e i file lenti su Wi-Fi instabile.</li></ul></li><li><div><h3>2.3.0</h3><p>25 dicembre 2026, versione di lavoro</p></div><ul><li>Sessioni cifrate.</li><li>File e cartelle, chat, rubrica per sedi, sola visione, schermo privato, riga di comando.</li><li>Registrazione, schermate e porte di rete dal PC.</li><li>AV1 non resta più a 0 fps e i tasti volume del telefono funzionano.</li></ul></li><li><div><h3>2.2.0</h3><p>25 dicembre 2026, versione di lavoro</p></div><ul><li>Collegamento in circa 35 ms in rete locale e 0,8 s passando dal server.</li><li>Circa 59 fps a 1920×1080 con 4 Mbps, misurati tra due programmi sullo stesso PC.</li><li>Sette lingue, interfaccia rivista e APK da 150 a 34 MB.</li></ul></li><li><div><h3>2.1.1</h3><p>19 dicembre 2026, versione di lavoro</p></div><ul><li>Sessioni più solide: la chiusura arriva a tutti e due i lati e le richieste doppie non interrompono nulla.</li><li>Cattura dello schermo anche con Desktop remoto attivo. Gamepad collegato al telefono.</li></ul></li><li><div><h3>1.9.3</h3><p>17 dicembre 2026</p></div><ul><li>Correzioni al video, al decoder del telefono e al passaggio dal server.</li></ul></li><li><div><h3>1.9.2</h3><p>15 dicembre 2026</p></div><ul><li>Codifica con le schede video NVIDIA, Intel e AMD.</li></ul></li></ol>
+  <p><a href="https://github.com/flaviofarina2013-wq/infinityremote/blob/main/CHANGELOG.md">Elenco completo su GitHub</a></p>
 </section>
 
 <section id="gioco" class="gioca" data-campo="cobalto" aria-labelledby="t-gio">
@@ -309,20 +330,22 @@
 </section>
 
 <section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">
-  <div class="duo"><header><h2 id="t-lim"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>fa</span></span></h2><p>Rispetto a TeamViewer, AnyDesk e RustDesk ha meno funzioni e nessun servizio gestito: il server lo avvii tu. Ecco il resto.</p></header><div class="zona zona-limiti" data-zona="limiti" aria-hidden="true"></div></div>
-  <ul><li><h3><span class="p"><span>È</span></span> <span class="p"><span>una</span></span> <span class="p"><span>beta</span></span></h3><p>Le versioni pubblicate sono pre-release. Il collegamento telefono → PC è il più provato. PC → PC e PC → telefono sono ancora in prova.</p></li><li><h3><span class="p"><span>L'APK</span></span> <span class="p"><span>è</span></span> <span class="p"><span>firmato</span></span> <span class="p"><span>con</span></span> <span class="p"><span>la</span></span> <span class="p"><span>chiave</span></span> <span class="p"><span>di</span></span> <span class="p"><span>debug</span></span></h3><p>Va bene per le prove. Un APK con una chiave diversa non aggiorna quello già installato: Android chiede di disinstallare la versione precedente, che perde i dati.</p></li><li><h3><span class="p"><span>Il</span></span> <span class="p"><span>traffico</span></span> <span class="p"><span>non</span></span> <span class="p"><span>è</span></span> <span class="p"><span>cifrato</span></span></h3><p>Video, audio e comandi viaggiano in chiaro. Usalo su reti di cui ti fidi. Per collegarti da fuori casa passa da una VPN.</p></li><li><h3><span class="p"><span>Solo</span></span> <span class="p"><span>Windows</span></span> <span class="p"><span>e</span></span> <span class="p"><span>Android</span></span></h3><p>Il PC da controllare è Windows. Il controller è Android o un altro PC Windows. Non ci sono versioni per macOS, iOS o Linux.</p></li><li><h3><span class="p"><span>Fuori</span></span> <span class="p"><span>casa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>sempre</span></span> <span class="p"><span>funziona</span></span></h3><p>Se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.</p></li></ul>
+  <div class="duo"><header><h2 id="t-lim"><span class="p"><span>Che</span></span> <span class="p"><span>cosa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>fa</span></span></h2><p>Rispetto a TeamViewer e AnyDesk manca un servizio gestito: il server lo avvii tu. Questi sono i limiti della 2.4.0.</p></header><div class="zona zona-limiti" data-zona="limiti" aria-hidden="true"></div></div>
+  <ul><li><h3><span class="p"><span>Non</span></span> <span class="p"><span>ha</span></span> <span class="p"><span>una</span></span> <span class="p"><span>firma</span></span> <span class="p"><span>ufficiale</span></span></h3><p>L'APK usa la chiave di debug e i programmi per Windows non sono firmati. Al primo avvio Android e Windows chiedono una conferma in più.</p></li><li><h3><span class="p"><span>Solo</span></span> <span class="p"><span>Windows</span></span> <span class="p"><span>e</span></span> <span class="p"><span>Android</span></span></h3><p>Il PC da controllare è Windows. Il controller è Android o un altro PC Windows. Non ci sono versioni per macOS, iOS o Linux.</p></li><li><h3><span class="p"><span>Fuori</span></span> <span class="p"><span>casa</span></span> <span class="p"><span>non</span></span> <span class="p"><span>sempre</span></span> <span class="p"><span>funziona</span></span></h3><p>Se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.</p></li><li><h3><span class="p"><span>Qualche</span></span> <span class="p"><span>funzione</span></span> <span class="p"><span>manca</span></span></h3><p>Niente chiamate vocali, stampa remota e Ctrl+Alt+Canc. La schermata di blocco di Windows non si può controllare.</p></li><li><h3><span class="p"><span>Vanno</span></span> <span class="p"><span>aggiornati</span></span> <span class="p"><span>tutti</span></span> <span class="p"><span>e</span></span> <span class="p"><span>due</span></span></h3><p>Se da un lato resta una versione vecchia, la sessione non è cifrata e file, chat e strumenti non compaiono.</p></li><li><h3><span class="p"><span>Le</span></span> <span class="p"><span>prove</span></span> <span class="p"><span>non</span></span> <span class="p"><span>coprono</span></span> <span class="p"><span>tutto</span></span></h3><p>Il telefono è stato provato su un emulatore. La cifratura usa algoritmi standard, ma nessun esperto esterno ha controllato il codice.</p></li></ul>
 </section>
 
 <section id="download" class="scarica" data-campo="cobalto" aria-labelledby="t-dl">
-  <div class="duo"><header><h2 id="t-dl"><span class="p"><span>Scarica</span></span> <span class="p"><span>la</span></span> <span class="p"><span>1.9.3</span></span></h2><p>Beta pubblicata il 17 dicembre 2026. I file sono su GitHub Releases.</p></header><div class="zona zona-scarica" data-zona="scarica" aria-hidden="true"></div></div>
+  <div class="duo"><header><h2 id="t-dl"><span class="p"><span>Scarica</span></span> <span class="p"><span>la</span></span> <span class="p"><span>2.4.0</span></span></h2><p>Pubblicata il 26 dicembre 2026. I file sono su GitHub Releases.</p></header><div class="zona zona-scarica" data-zona="scarica" aria-hidden="true"></div></div>
   <ul class="file"><li>
-    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Setup-1.9.3.exe"><strong>Windows</strong><span class="nome">InfinityRemote-PC-Setup-1.9.3.exe</span><span class="desc">Windows 64 bit. Installer con l'app PC Host e il server.</span><span class="dim">38,1 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
-    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-PC-Portable-1.9.3.zip"><strong>Windows portable</strong><span class="nome">InfinityRemote-PC-Portable-1.9.3.zip</span><span class="desc">Windows 64 bit. Versione portatile, senza installazione e senza server.</span><span class="dim">50,0 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
-    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v1.9.3/InfinityRemote-Telefono-1.9.3.apk"><strong>Android</strong><span class="nome">InfinityRemote-Telefono-1.9.3.apk</span><span class="desc">Android 7.0 o successivo. Firmato con la chiave di debug.</span><span class="dim">150,5 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li></ul>
+    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Setup-2.4.0.exe"><strong>Windows</strong><span class="nome">InfinityRemote-PC-Setup-2.4.0.exe</span><span class="desc">Windows 64 bit. Installer con l'app PC e il server.</span><span class="dim">38,8 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
+    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-PC-Portable-2.4.0.zip"><strong>Windows portable</strong><span class="nome">InfinityRemote-PC-Portable-2.4.0.zip</span><span class="desc">Windows 64 bit. Versione portatile, senza installazione e senza server.</span><span class="dim">50,8 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
+    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.apk"><strong>Android</strong><span class="nome">InfinityRemote-Telefono-2.4.0.apk</span><span class="desc">Android 7.0 o successivo. Si installa sopra la versione precedente.</span><span class="dim">36,0 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
+    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Telefono-2.4.0.zip"><strong>Android ZIP</strong><span class="nome">InfinityRemote-Telefono-2.4.0.zip</span><span class="desc">Lo stesso APK dentro uno ZIP, per mandarlo su WhatsApp, che non apre gli APK.</span><span class="dim">36,0 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li><li>
+    <a href="https://github.com/flaviofarina2013-wq/infinityremote/releases/download/v2.4.0/InfinityRemote-Server-2.4.0.exe"><strong>Server</strong><span class="nome">InfinityRemote-Server-2.4.0.exe</span><span class="desc">Windows 64 bit. Solo il server, per metterlo su un altro PC.</span><span class="dim">0,5 MB</span><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg></a></li></ul>
   <div class="dopo"><p>Dopo il setup, avvia prima Server Rendez-vous e poi InfinityRemote PC (Host) dal menu Start. Windows chiede il permesso per il firewall: bastano le connessioni UDP in ingresso sulla rete privata.</p>
   <details><summary>Controlla i file: impronte SHA-256</summary>
-    <dl class="impronte"><div><dt>InfinityRemote-PC-Setup-1.9.3.exe</dt><dd>3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67</dd><button type="button" class="copia" data-copia="3f6383f3849a9253c947c4907e6786d50bfb9731e2ab3420881cb9fca503fa67" data-fatto="Copiata">Copia impronta</button></div><div><dt>InfinityRemote-PC-Portable-1.9.3.zip</dt><dd>f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713</dd><button type="button" class="copia" data-copia="f658ba307b8c17c3a68e6b916fe641ce6053c60820ed70a40d68aed4f4192713" data-fatto="Copiata">Copia impronta</button></div><div><dt>InfinityRemote-Telefono-1.9.3.apk</dt><dd>7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173</dd><button type="button" class="copia" data-copia="7a156911d7dd330a5dd229c5ee61b6d4d2651d36e419748b7789081a7af4f173" data-fatto="Copiata">Copia impronta</button></div></dl>
-    <p>In PowerShell: <code>Get-FileHash .\InfinityRemote-PC-Setup-1.9.3.exe -Algorithm SHA256</code></p>
+    <dl class="impronte"><div><dt>InfinityRemote-PC-Setup-2.4.0.exe</dt><dd>17b01567c3747861a87bcf31a8de9c69181f5d0102fe5dd27e9a763d29d864bc</dd><button type="button" class="copia" data-copia="17b01567c3747861a87bcf31a8de9c69181f5d0102fe5dd27e9a763d29d864bc" data-fatto="Copiata">Copia impronta</button></div><div><dt>InfinityRemote-PC-Portable-2.4.0.zip</dt><dd>2e637d4341e069ad4547b4aa7775e03ad309adf5a44e94826c8eac30a03e5a74</dd><button type="button" class="copia" data-copia="2e637d4341e069ad4547b4aa7775e03ad309adf5a44e94826c8eac30a03e5a74" data-fatto="Copiata">Copia impronta</button></div><div><dt>InfinityRemote-Telefono-2.4.0.apk</dt><dd>feaf1db2422bfd40f264017bd3693c821af0447cdef7cb4873121a2e3bf36098</dd><button type="button" class="copia" data-copia="feaf1db2422bfd40f264017bd3693c821af0447cdef7cb4873121a2e3bf36098" data-fatto="Copiata">Copia impronta</button></div><div><dt>InfinityRemote-Telefono-2.4.0.zip</dt><dd>596086dd188549f062225a1095fb09820b9f577ec46c2569f8970cbf6e2c99cd</dd><button type="button" class="copia" data-copia="596086dd188549f062225a1095fb09820b9f577ec46c2569f8970cbf6e2c99cd" data-fatto="Copiata">Copia impronta</button></div><div><dt>InfinityRemote-Server-2.4.0.exe</dt><dd>1baade73ff37fd4db14e1a058259fc3e4aff626405353332e08c2ba8ff2974d0</dd><button type="button" class="copia" data-copia="1baade73ff37fd4db14e1a058259fc3e4aff626405353332e08c2ba8ff2974d0" data-fatto="Copiata">Copia impronta</button></div></dl>
+    <p>In PowerShell: <code>Get-FileHash .\InfinityRemote-PC-Setup-2.4.0.exe -Algorithm SHA256</code></p>
   </details>
   <p><a href="https://github.com/flaviofarina2013-wq/infinityremote/releases">Tutte le versioni</a></p></div>
 </section>
@@ -341,13 +364,13 @@
 
 <section id="domande" class="domande" data-campo="notte" aria-labelledby="t-dom">
   <div class="dom-testa"><h2 id="t-dom"><span class="p"><span>Domande</span></span> <span class="p"><span>frequenti</span></span></h2><div class="zona zona-domande" data-zona="domande" aria-hidden="true"></div></div>
-  <div><details name="domande"><summary>InfinityRemote è gratuito?</summary><p>Sì. Non ci sono account, abbonamenti o acquisti. Le versioni per Windows e Android si scaricano da GitHub Releases.</p></details><details name="domande"><summary>Serve un account?</summary><p>No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli.</p></details><details name="domande"><summary>Si può usare da fuori casa?</summary><p>Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione <code>--upnp</code> il server la apre sul router. Se il provider usa CGNAT non funziona.</p></details><details name="domande"><summary>Come aiuto un'altra persona?</summary><p>Sul suo PC installi il setup, avvii il server e l'app Host e leggi l'ID di 9 cifre. Sull'altro dispositivo inserisci quell'ID e ti colleghi.</p></details></div>
+  <div><details name="domande"><summary>InfinityRemote è gratuito?</summary><p>Sì. Non ci sono account, abbonamenti o acquisti. Le versioni per Windows e Android si scaricano da GitHub Releases.</p></details><details name="domande"><summary>Serve un account?</summary><p>No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli.</p></details><details name="domande"><summary>Il collegamento è cifrato?</summary><p>Sì, dalla 2.3.0 in poi, se tutti e due i dispositivi sono aggiornati. Usa X25519 e ChaCha20-Poly1305, con chiavi nuove a ogni sessione. Senza password, i due schermi mostrano un codice di 6 cifre da confrontare.</p></details><details name="domande"><summary>Come aggiorno?</summary><p>Scarica i file nuovi e installali sopra quelli che hai, sul PC e sul telefono. Non serve disinstallare. Aggiorna anche il server per vedere quali dispositivi sono accesi.</p></details><details name="domande"><summary>Si può usare da fuori casa?</summary><p>Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione <code>--upnp</code> il server la apre sul router. Se il provider usa CGNAT non funziona.</p></details><details name="domande"><summary>Come aiuto un'altra persona?</summary><p>Sul suo PC installi il setup, avvii il server e l'app Host e leggi l'ID di 9 cifre. Sull'altro dispositivo inserisci quell'ID e ti colleghi.</p></details></div>
 </section></main>
   <div id="piede">
 <footer class="piede" data-campo="cobalto">
   <div class="zona zona-piede" data-zona="piede" aria-hidden="true"></div>
   <div class="piede-in">
-    <p>InfinityRemote è un progetto di <a href="https://github.com/flaviofarina2013-wq">flaviofarina2013-wq</a>. Il codice è su GitHub.<br>Sito aggiornato il 25 dicembre 2026.</p>
+    <p>InfinityRemote è un progetto di <a href="https://github.com/flaviofarina2013-wq">flaviofarina2013-wq</a>. Il codice è su GitHub.<br>Sito aggiornato il 26 dicembre 2026.</p>
     <p class="link"><a href="https://github.com/flaviofarina2013-wq/infinityremote">Repository</a><a href="https://github.com/flaviofarina2013-wq/infinityremote/releases">Release</a><a href="https://github.com/flaviofarina2013-wq/infinityremote#readme">README</a><a href="https://github.com/flaviofarina2013-wq/infinityremote/issues">Segnala un problema</a><a href="#inizio">Torna su</a></p>
   </div>
 </footer></div>

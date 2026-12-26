@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>InfinityRemote – Controllo remoto PC gratuito per Windows e Android</title>
-  <meta name="description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera sulla tua rete, senza account. Download gratuito per Windows e Android.">
+  <meta name="description" content="Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, file, mouse e tastiera con collegamento cifrato, senza account. Download gratuito per Windows e Android.">
   <meta name="keywords" content="controllo remoto, controllo remoto PC, desktop remoto, accesso remoto, assistenza remota, PC remoto da telefono, controllo remoto Android, controllo remoto Windows, telefono controlla PC, PC controlla PC, video H.264, H.265, VP9, AV1, audio AAC, mouse e tastiera da remoto, P2P, relay KCP, LAN, alternativa gratuita TeamViewer, alternativa AnyDesk, alternativa RustDesk, InfinityRemote, Controllo Remoto">
   <meta name="author" content="flaviofarina2013-wq">
   <meta name="robots" content="index, follow">
@@ -68,7 +68,7 @@
         "about": { "@id": "https://flaviofarina2013-wq.github.io/infinityremote/#software" },
         "inLanguage": "it",
         "datePublished": "2026-12-18",
-        "dateModified": "2026-12-25",
+        "dateModified": "2026-12-26",
         "keywords": [
           "controllo remoto", "controllo remoto PC", "desktop remoto", "accesso remoto",
           "assistenza remota", "controllo remoto Android", "controllo remoto Windows",
@@ -84,7 +84,8 @@
         "operatingSystem": ["Windows", "Android"],
         "applicationCategory": "UtilitiesApplication",
         "applicationSubCategory": "Remote Desktop Software",
-        "softwareVersion": "1.9.3",
+        "softwareVersion": "2.4.0",
+        "releaseNotes": "https://github.com/flaviofarina2013-wq/infinityremote/blob/main/CHANGELOG.md",
         "isAccessibleForFree": true,
         "inLanguage": "it",
         "url": "https://flaviofarina2013-wq.github.io/infinityremote/",
@@ -99,7 +100,11 @@
           "Audio del PC con WASAPI loopback in AAC-LC",
           "Controllo di mouse e tastiera da remoto",
           "Collegamento P2P diretto in LAN con relay KCP automatico",
-          "Modalita LAN e accesso da fuori casa con UPnP o NAT-PMP"
+          "Modalità LAN e accesso da fuori casa con UPnP o NAT-PMP",
+          "Sessioni cifrate, codice in due passaggi e conferma a ogni connessione",
+          "Trasferimento di file e cartelle con ripresa",
+          "Rubrica per aziende e sedi con tempo delle sessioni",
+          "Chat, lavagna, stato del PC e riga di comando"
         ],
         "keywords": [
           "controllo remoto", "desktop remoto", "accesso remoto", "assistenza remota",
@@ -126,6 +131,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Il collegamento di InfinityRemote è cifrato?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Sì, dalla 2.3.0 in poi, se tutti e due i dispositivi sono aggiornati. Usa X25519 e ChaCha20-Poly1305, con chiavi nuove a ogni sessione."
             }
           },
           {

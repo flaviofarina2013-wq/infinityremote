@@ -3,7 +3,7 @@ export default {
   it: {
     meta: {
       title: 'InfinityRemote – Controllo remoto PC gratuito per Windows e Android',
-      description: 'Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, mouse e tastiera sulla tua rete, senza account. Download gratuito per Windows e Android.'
+      description: 'Controlla un PC Windows da telefono Android o da un altro PC. Video, audio, file, mouse e tastiera con collegamento cifrato, senza account. Download gratuito per Windows e Android.'
     },
     nav: {
       salta: 'Salta al contenuto',
@@ -11,6 +11,7 @@ export default {
       principale: 'Principale',
       comeFunziona: 'Come funziona',
       funzioni: 'Funzioni',
+      novita: 'Novità',
       limiti: 'Limiti',
       download: 'Download',
       domande: 'Domande',
@@ -22,19 +23,19 @@ export default {
       musica: 'Musica'
     },
     hero: {
-      occhielloBeta: 'beta · Windows + Android',
+      occhielloBeta: 'Windows + Android',
       titolo: 'Controlla un PC Windows dal telefono o da un altro PC.',
-      lead: 'InfinityRemote porta lo schermo del PC sul telefono, con audio, mouse e tastiera. Il server che mette in contatto i due dispositivi lo avvii tu, sul tuo PC: il video viaggia sulla tua rete. Non serve un account.',
+      lead: 'InfinityRemote porta lo schermo del PC sul telefono o su un altro PC, con audio, mouse, tastiera e file. Il collegamento è cifrato. Il server che mette in contatto i dispositivi lo avvii tu, sul tuo PC, e non serve un account.',
       btnWin: 'Scarica per Windows',
-      btnWinSub: 'Setup 1.9.3 · 38,1 MB · 64 bit',
+      btnWinSub: 'Setup 2.4.0 · 38,8 MB · 64 bit',
       btnAnd: 'Scarica per Android',
-      btnAndSub: 'APK 1.9.3 · 150,5 MB · Android 7.0+',
-      nota: "Versione beta. L'APK è firmato con la chiave di debug: va bene per provarlo, non per distribuirlo.",
+      btnAndSub: 'APK 2.4.0 · 36,0 MB · Android 7.0+',
+      nota: 'Hai già una versione precedente? Installa la 2.4.0 sopra, sia sul PC sia sul telefono.',
       linkVersioni: 'Tutte le versioni',
       linkCodice: 'Codice su GitHub',
       logFile: 'controller.log',
       logPill: 'P2P DIRETTO · LAN',
-      logCaption: "Estratto dal log di una prova reale tra due PC del 19 dicembre 2026, fatta su una versione di lavoro più recente della 1.9.3 pubblicata. Gli ID sono abbreviati, il resto è riportato com'è.",
+      logCaption: "Estratto dal log di una prova reale tra due PC del 19 dicembre 2026, fatta con una versione di lavoro. Gli ID sono abbreviati, il resto è riportato com'è.",
       invito: 'Muovi il dito o il mouse sulla scena: il cursore sul PC ti segue.'
     },
     come: {
@@ -58,18 +59,21 @@ export default {
           dove: 'Android 7.0 o successivo'
         }
       ],
-      dopo: 'Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 2,5 secondi, il server fa da tramite.'
+      dopo: 'Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 0,8 secondi, il server fa da tramite.'
     },
     funzioni: {
       indice: 'Funzioni',
       titolo: 'Che cosa fa',
-      intro: 'Queste sono le funzioni della versione 1.9.3.',
+      intro: 'Queste sono le funzioni della versione 2.4.0.',
       voci: [
         {
           dt: 'Video',
-          dd: '1920×1080 con H.264, H.265, VP9 e AV1. La codifica usa la scheda video (AMD, NVIDIA, Intel) e passa al software se non è disponibile.'
+          dd: '1920×1080 fino a 60 fps con H.264, H.265, VP9 e AV1. La codifica usa la scheda video (AMD, NVIDIA, Intel) e passa al software se non è disponibile. Se la rete è lenta calano qualità e fps, non la risoluzione.'
         },
-        { dt: 'Audio', dd: "L'audio di sistema del PC arriva sul telefono in AAC, con circa 21 ms di latenza." },
+        {
+          dt: 'Audio',
+          dd: "L'audio di sistema del PC arriva sul telefono in AAC, con circa 21 ms di latenza."
+        },
         {
           dt: 'Mouse e tastiera',
           dd: 'Touch oppure trackpad, clic destro, scorrimento e tastiera. Zoom con due dita fino a 4×. Il puntatore si regola per forma, misura e colore.'
@@ -78,33 +82,99 @@ export default {
           dt: 'Rete',
           dd: 'Collegamento diretto tra i due dispositivi, su UDP. Se non riesce, il traffico passa dal server (relay KCP).'
         },
-        { dt: 'Tre collegamenti', dd: 'Telefono → PC, PC → PC e PC → telefono. Gli ultimi due sono in beta.' },
+        { dt: 'Tre collegamenti', dd: 'Telefono → PC, PC → PC e PC → telefono.' },
         {
           dt: 'Accesso',
-          dd: "Ogni PC ha un ID di 9 cifre e può avere una password. Il controller invia solo l'impronta SHA-256 della password, non la password."
+          dd: 'Ogni PC ha un ID di 9 cifre e può avere una password: il controller invia solo la sua impronta SHA-256. La sessione è cifrata e, con la password, anche verificata.'
         },
         {
           dt: 'Fuori casa',
           dd: "Con l'opzione [[--upnp]] il server apre la porta UDP 21116 sul router (UPnP o NAT-PMP) e controlla di essere raggiungibile da Internet."
         }
+      ],
+      altroTitolo: 'E poi',
+      altro: [
+        {
+          dt: 'File e cartelle',
+          dd: 'Copia nei due sensi. Un trasferimento interrotto riprende da dove era rimasto e non ferma il video.'
+        },
+        {
+          dt: 'Aziende e sedi',
+          dd: 'Una scheda per ogni cliente, con dispositivi accesi o spenti, tempo delle sessioni e rapporto con gli importi.'
+        },
+        { dt: 'Chat e lavagna', dd: 'Scrivi a chi sta davanti al PC e disegna sopra il suo schermo.' },
+        {
+          dt: 'Strumenti per il PC',
+          dd: 'Stato e programmi aperti, comandi salvati, riga di comando, blocco, riavvio e accensione a distanza.'
+        },
+        {
+          dt: 'Sicurezza',
+          dd: 'Codice in due passaggi, conferma a ogni connessione, permessi, dispositivi bloccati e registro degli accessi.'
+        },
+        { dt: 'Da PC a PC', dd: 'Registrazione della sessione, schermate e porte di rete inoltrate.' },
+        { dt: 'Riconnessione', dd: "Se cade la rete, la sessione riparte da sola. Dopo un riavvio riprende appena l'app si riapre sul PC." },
+        { dt: 'Sette lingue', dd: 'Italiano, inglese, spagnolo, francese, tedesco, portoghese e rumeno.' }
+      ]
+    },
+    novita: {
+      titolo: 'Che cosa è cambiato',
+      intro: 'La 2.4.0 raccoglie anche tre versioni di lavoro mai pubblicate. Se arrivi dalla 1.9.3, trovi tutto in un solo aggiornamento.',
+      tutte: 'Elenco completo su GitHub',
+      versioni: [
+        {
+          v: '2.4.0',
+          data: '26 dicembre 2026',
+          cose: [
+            'Schede delle aziende con referente, tariffa, sedi, tempo delle sessioni e rapporto da esportare.',
+            'Lavagna, stato del PC, chiusura dei programmi, tasti di Windows e comandi salvati.',
+            'Codice in due passaggi, conferma a ogni connessione, dispositivi bloccati, password nuova dopo ogni sessione.',
+            'Riconnessione automatica e pallini acceso/spento nella rubrica.',
+            'Corretti i rallentamenti con la finestra ridotta a icona e i file lenti su Wi-Fi instabile.'
+          ]
+        },
+        {
+          v: '2.3.0',
+          data: '25 dicembre 2026, versione di lavoro',
+          cose: [
+            'Sessioni cifrate.',
+            'File e cartelle, chat, rubrica per sedi, sola visione, schermo privato, riga di comando.',
+            'Registrazione, schermate e porte di rete dal PC.',
+            'AV1 non resta più a 0 fps e i tasti volume del telefono funzionano.'
+          ]
+        },
+        {
+          v: '2.2.0',
+          data: '25 dicembre 2026, versione di lavoro',
+          cose: [
+            'Collegamento in circa 35 ms in rete locale e 0,8 s passando dal server.',
+            'Circa 59 fps a 1920×1080 con 4 Mbps, misurati tra due programmi sullo stesso PC.',
+            'Sette lingue, interfaccia rivista e APK da 150 a 34 MB.'
+          ]
+        },
+        {
+          v: '2.1.1',
+          data: '19 dicembre 2026, versione di lavoro',
+          cose: [
+            'Sessioni più solide: la chiusura arriva a tutti e due i lati e le richieste doppie non interrompono nulla.',
+            'Cattura dello schermo anche con Desktop remoto attivo. Gamepad collegato al telefono.'
+          ]
+        },
+        {
+          v: '1.9.3',
+          data: '17 dicembre 2026',
+          cose: [ 'Correzioni al video, al decoder del telefono e al passaggio dal server.' ]
+        },
+        { v: '1.9.2', data: '15 dicembre 2026', cose: [ 'Codifica con le schede video NVIDIA, Intel e AMD.' ] }
       ]
     },
     limiti: {
       indice: 'Limiti',
       titolo: 'Che cosa non fa',
-      intro: 'Rispetto a TeamViewer, AnyDesk e RustDesk ha meno funzioni e nessun servizio gestito: il server lo avvii tu. Ecco il resto.',
+      intro: 'Rispetto a TeamViewer e AnyDesk manca un servizio gestito: il server lo avvii tu. Questi sono i limiti della 2.4.0.',
       voci: [
         {
-          titolo: 'È una beta',
-          testo: 'Le versioni pubblicate sono pre-release. Il collegamento telefono → PC è il più provato. PC → PC e PC → telefono sono ancora in prova.'
-        },
-        {
-          titolo: "L'APK è firmato con la chiave di debug",
-          testo: 'Va bene per le prove. Un APK con una chiave diversa non aggiorna quello già installato: Android chiede di disinstallare la versione precedente, che perde i dati.'
-        },
-        {
-          titolo: 'Il traffico non è cifrato',
-          testo: 'Video, audio e comandi viaggiano in chiaro. Usalo su reti di cui ti fidi. Per collegarti da fuori casa passa da una VPN.'
+          titolo: 'Non ha una firma ufficiale',
+          testo: "L'APK usa la chiave di debug e i programmi per Windows non sono firmati. Al primo avvio Android e Windows chiedono una conferma in più."
         },
         {
           titolo: 'Solo Windows e Android',
@@ -113,30 +183,52 @@ export default {
         {
           titolo: 'Fuori casa non sempre funziona',
           testo: 'Se il provider usa CGNAT la porta resta chiusa. Servono un IP pubblico, un server esterno oppure una VPN mesh.'
+        },
+        {
+          titolo: 'Qualche funzione manca',
+          testo: 'Niente chiamate vocali, stampa remota e Ctrl+Alt+Canc. La schermata di blocco di Windows non si può controllare.'
+        },
+        {
+          titolo: 'Vanno aggiornati tutti e due',
+          testo: 'Se da un lato resta una versione vecchia, la sessione non è cifrata e file, chat e strumenti non compaiono.'
+        },
+        {
+          titolo: 'Le prove non coprono tutto',
+          testo: 'Il telefono è stato provato su un emulatore. La cifratura usa algoritmi standard, ma nessun esperto esterno ha controllato il codice.'
         }
       ]
     },
     download: {
       indice: 'Download',
-      titolo: 'Scarica la 1.9.3',
-      intro: 'Beta pubblicata il 17 dicembre 2026. I file sono su GitHub Releases.',
+      titolo: 'Scarica la 2.4.0',
+      intro: 'Pubblicata il 26 dicembre 2026. I file sono su GitHub Releases.',
       colFile: 'File',
       colDimensione: 'Dimensione',
       righe: [
         {
-          nome: 'InfinityRemote-PC-Setup-1.9.3.exe',
-          desc: "Windows 64 bit. Installer con l'app PC Host e il server.",
-          dim: '38,1 MB'
+          nome: 'InfinityRemote-PC-Setup-2.4.0.exe',
+          desc: "Windows 64 bit. Installer con l'app PC e il server.",
+          dim: '38,8 MB'
         },
         {
-          nome: 'InfinityRemote-PC-Portable-1.9.3.zip',
+          nome: 'InfinityRemote-PC-Portable-2.4.0.zip',
           desc: 'Windows 64 bit. Versione portatile, senza installazione e senza server.',
-          dim: '50,0 MB'
+          dim: '50,8 MB'
         },
         {
-          nome: 'InfinityRemote-Telefono-1.9.3.apk',
-          desc: 'Android 7.0 o successivo. Firmato con la chiave di debug.',
-          dim: '150,5 MB'
+          nome: 'InfinityRemote-Telefono-2.4.0.apk',
+          desc: 'Android 7.0 o successivo. Si installa sopra la versione precedente.',
+          dim: '36,0 MB'
+        },
+        {
+          nome: 'InfinityRemote-Telefono-2.4.0.zip',
+          desc: 'Lo stesso APK dentro uno ZIP, per mandarlo su WhatsApp, che non apre gli APK.',
+          dim: '36,0 MB'
+        },
+        {
+          nome: 'InfinityRemote-Server-2.4.0.exe',
+          desc: 'Windows 64 bit. Solo il server, per metterlo su un altro PC.',
+          dim: '0,5 MB'
         }
       ],
       dopo: 'Dopo il setup, avvia prima Server Rendez-vous e poi InfinityRemote PC (Host) dal menu Start. Windows chiede il permesso per il firewall: bastano le connessioni UDP in ingresso sulla rete privata.',
@@ -149,7 +241,11 @@ export default {
         { nome: 'controller-pc.glb', desc: 'PC controller: portatile con coperchio a cerniera.', dim: '86 KB' },
         { nome: 'telefono.glb', desc: 'Telefono controller con supporto e base.', dim: '89 KB' },
         { nome: 'prisma.glb', desc: 'Server rendez-vous: prisma di vetro con bordi luminosi.', dim: '165 KB' },
-        { nome: 'infinityremote-modelli.blend', desc: 'Progetto Blender con i quattro modelli e i materiali.', dim: '287 KB' }
+        {
+          nome: 'infinityremote-modelli.blend',
+          desc: 'Progetto Blender con i quattro modelli e i materiali.',
+          dim: '287 KB'
+        }
       ],
       copia: 'Copia impronta',
       copiata: 'Copiata',
@@ -169,6 +265,14 @@ export default {
           a: 'No. Il PC mostra un ID di 9 cifre e, se vuoi, una password. Il telefono si collega con quelli.'
         },
         {
+          q: 'Il collegamento è cifrato?',
+          a: 'Sì, dalla 2.3.0 in poi, se tutti e due i dispositivi sono aggiornati. Usa X25519 e ChaCha20-Poly1305, con chiavi nuove a ogni sessione. Senza password, i due schermi mostrano un codice di 6 cifre da confrontare.'
+        },
+        {
+          q: 'Come aggiorno?',
+          a: 'Scarica i file nuovi e installali sopra quelli che hai, sul PC e sul telefono. Non serve disinstallare. Aggiorna anche il server per vedere quali dispositivi sono accesi.'
+        },
+        {
           q: 'Si può usare da fuori casa?',
           a: "Sì, se la porta UDP 21116 del PC è raggiungibile da Internet. Con l'opzione [[--upnp]] il server la apre sul router. Se il provider usa CGNAT non funziona."
         },
@@ -184,17 +288,16 @@ export default {
       release: 'Release',
       readme: 'README',
       problema: 'Segnala un problema',
-      aggiornato: 'Sito aggiornato il 25 dicembre 2026.'
+      aggiornato: 'Sito aggiornato il 26 dicembre 2026.'
     },
     rete: {
       titolo: 'Prova a tagliare il collegamento',
       modi: 'Chi controlla che cosa',
       m: [ 'Telefono → PC', 'PC → PC', 'PC → telefono' ],
-      beta: 'beta',
       taglia: 'Taglia il collegamento diretto',
       ripristina: 'Ripristina il collegamento',
       diretto: 'Collegamento diretto, su UDP',
-      cerca: 'Il diretto non risponde: {s} s',
+      cerca: 'Il diretto non risponde: {s} s (al rallentatore)',
       relay: 'Il traffico passa dal server (relay KCP)',
       log: 'Il log di una prova vera'
     },
@@ -273,7 +376,7 @@ export default {
   en: {
     meta: {
       title: 'InfinityRemote – Free remote control for Windows and Android',
-      description: 'Control a Windows PC from an Android phone or another PC. Video, audio, mouse and keyboard on your network, no account. Free download for Windows and Android.'
+      description: 'Control a Windows PC from an Android phone or another PC. Video, audio, files, mouse and keyboard over an encrypted connection, no account. Free download for Windows and Android.'
     },
     nav: {
       salta: 'Skip to content',
@@ -281,6 +384,7 @@ export default {
       principale: 'Main',
       comeFunziona: 'How it works',
       funzioni: 'Features',
+      novita: "What's new",
       limiti: 'Limits',
       download: 'Download',
       domande: 'FAQ',
@@ -292,19 +396,19 @@ export default {
       musica: 'Music'
     },
     hero: {
-      occhielloBeta: 'beta · Windows + Android',
+      occhielloBeta: 'Windows + Android',
       titolo: 'Control a Windows PC from your phone or from another PC.',
-      lead: 'InfinityRemote brings the PC screen to your phone, with audio, mouse and keyboard. The server that connects the two devices runs on your own PC: video travels over your network. No account needed.',
+      lead: 'InfinityRemote brings the PC screen to your phone or to another PC, with audio, mouse, keyboard and files. The connection is encrypted. The server that puts the devices in touch runs on your own PC, and no account is needed.',
       btnWin: 'Download for Windows',
-      btnWinSub: 'Setup 1.9.3 · 38.1 MB · 64-bit',
+      btnWinSub: 'Setup 2.4.0 · 38.8 MB · 64-bit',
       btnAnd: 'Download for Android',
-      btnAndSub: 'APK 1.9.3 · 150.5 MB · Android 7.0+',
-      nota: 'Beta version. The APK is signed with the debug key: fine for testing, not for distribution.',
+      btnAndSub: 'APK 2.4.0 · 36.0 MB · Android 7.0+',
+      nota: 'Already have an earlier version? Install 2.4.0 over it, on both the PC and the phone.',
       linkVersioni: 'All versions',
       linkCodice: 'Code on GitHub',
       logFile: 'controller.log',
       logPill: 'DIRECT P2P · LAN',
-      logCaption: 'Excerpt from the log of a real test between two PCs on 19 December 2026, run on a work build newer than the published 1.9.3. IDs are shortened; the rest is shown as it is.',
+      logCaption: 'Excerpt from the log of a real test between two PCs on 19 December 2026, run on a work build. IDs are shortened; the rest is shown as it is.',
       invito: 'Move your finger or mouse over the scene: the cursor on the PC follows you.'
     },
     come: {
@@ -328,16 +432,16 @@ export default {
           dove: 'Android 7.0 or later'
         }
       ],
-      dopo: 'After contact, video, audio and commands go directly between the two devices. If the direct connection does not succeed within about 2.5 seconds, the server relays the traffic.'
+      dopo: 'After contact, video, audio and commands go directly between the two devices. If the direct connection does not succeed within about 0.8 seconds, the server relays the traffic.'
     },
     funzioni: {
       indice: 'Features',
       titolo: 'What it does',
-      intro: 'These are the features of version 1.9.3.',
+      intro: 'These are the features of version 2.4.0.',
       voci: [
         {
           dt: 'Video',
-          dd: '1920×1080 with H.264, H.265, VP9 and AV1. Encoding uses the graphics card (AMD, NVIDIA, Intel) and falls back to software if unavailable.'
+          dd: '1920×1080 at up to 60 fps with H.264, H.265, VP9 and AV1. Encoding uses the graphics card (AMD, NVIDIA, Intel) and falls back to software if unavailable. On a slow network quality and fps drop, not the resolution.'
         },
         { dt: 'Audio', dd: 'The PC system audio reaches the phone in AAC, with about 21 ms latency.' },
         {
@@ -348,33 +452,102 @@ export default {
           dt: 'Network',
           dd: 'Direct connection between the two devices, over UDP. If it fails, traffic goes through the server (KCP relay).'
         },
-        { dt: 'Three connections', dd: 'Phone → PC, PC → PC and PC → phone. The last two are in beta.' },
+        { dt: 'Three connections', dd: 'Phone → PC, PC → PC and PC → phone.' },
         {
           dt: 'Access',
-          dd: 'Each PC has a 9-digit ID and can have a password. The controller sends only the SHA-256 fingerprint of the password, not the password.'
+          dd: 'Each PC has a 9-digit ID and can have a password: the controller sends only its SHA-256 fingerprint. The session is encrypted and, with a password, also verified.'
         },
         {
           dt: 'Away from home',
           dd: 'With the [[--upnp]] option the server opens UDP port 21116 on the router (UPnP or NAT-PMP) and checks that it is reachable from the Internet.'
         }
+      ],
+      altroTitolo: 'And also',
+      altro: [
+        {
+          dt: 'Files and folders',
+          dd: 'Copy both ways. An interrupted transfer picks up where it stopped and never holds up the video.'
+        },
+        {
+          dt: 'Companies and sites',
+          dd: 'A card for each client, with devices on or off, session time and a report with the amounts.'
+        },
+        { dt: 'Chat and whiteboard', dd: 'Write to the person at the PC and draw on top of their screen.' },
+        {
+          dt: 'Tools for the PC',
+          dd: 'Status and open programs, saved commands, command line, lock, restart and remote power-on.'
+        },
+        {
+          dt: 'Security',
+          dd: 'Two-step code, confirmation at every connection, permissions, blocked devices and an access log.'
+        },
+        { dt: 'From PC to PC', dd: 'Session recording, screenshots and forwarded network ports.' },
+        {
+          dt: 'Reconnection',
+          dd: 'If the network drops, the session resumes by itself. After a restart it picks up as soon as the app reopens on the PC.'
+        },
+        { dt: 'Seven languages', dd: 'Italian, English, Spanish, French, German, Portuguese and Romanian.' }
+      ]
+    },
+    novita: {
+      titolo: 'What has changed',
+      intro: 'Version 2.4.0 also brings together three work builds that were never published. Coming from 1.9.3, you get everything in a single update.',
+      tutte: 'Full list on GitHub (in Italian)',
+      versioni: [
+        {
+          v: '2.4.0',
+          data: '26 December 2026',
+          cose: [
+            'Company cards with contact, rate, sites, session time and a report to export.',
+            'Whiteboard, PC status, closing programs, Windows keys and saved commands.',
+            'Two-step code, confirmation at every connection, blocked devices, new password after each session.',
+            'Automatic reconnection and on/off dots in the address book.',
+            'Fixed the slowdown with the window minimised and slow files on unstable Wi-Fi.'
+          ]
+        },
+        {
+          v: '2.3.0',
+          data: '25 December 2026, work build',
+          cose: [
+            'Encrypted sessions.',
+            'Files and folders, chat, address book by site, view only, private screen, command line.',
+            'Recording, screenshots and network ports from the PC.',
+            'AV1 no longer stuck at 0 fps, and the phone volume keys work.'
+          ]
+        },
+        {
+          v: '2.2.0',
+          data: '25 December 2026, work build',
+          cose: [
+            'Connects in about 35 ms on a local network and 0.8 s through the server.',
+            'About 59 fps at 1920×1080 with 4 Mbps, measured between two programs on the same PC.',
+            'Seven languages, a revised interface and the APK down from 150 to 34 MB.'
+          ]
+        },
+        {
+          v: '2.1.1',
+          data: '19 December 2026, work build',
+          cose: [
+            'Sturdier sessions: closing reaches both sides, and duplicate requests interrupt nothing.',
+            'Screen capture also while Remote Desktop is active. Gamepad connected to the phone.'
+          ]
+        },
+        {
+          v: '1.9.3',
+          data: '17 December 2026',
+          cose: [ 'Fixes to video, the phone decoder and the switch to the server.' ]
+        },
+        { v: '1.9.2', data: '15 December 2026', cose: [ 'Encoding on NVIDIA, Intel and AMD graphics cards.' ] }
       ]
     },
     limiti: {
       indice: 'Limits',
       titolo: 'What it does not do',
-      intro: 'Compared with TeamViewer, AnyDesk and RustDesk it has fewer features and no managed service: you start the server yourself. Here is the rest.',
+      intro: 'Unlike TeamViewer and AnyDesk there is no managed service: you start the server yourself. These are the limits of 2.4.0.',
       voci: [
         {
-          titolo: 'It is a beta',
-          testo: 'Published versions are pre-release. Phone → PC is the most tested link. PC → PC and PC → phone are still being tested.'
-        },
-        {
-          titolo: 'The APK is signed with the debug key',
-          testo: 'It is fine for testing. An APK with a different key does not update the installed one: Android asks you to uninstall the previous version, which loses its data.'
-        },
-        {
-          titolo: 'Traffic is not encrypted',
-          testo: 'Video, audio and commands travel in clear text. Use it on networks you trust. To connect from outside, go through a VPN.'
+          titolo: 'It has no official signature',
+          testo: 'The APK uses the debug key and the Windows programs are not signed. At first launch Android and Windows ask for one more confirmation.'
         },
         {
           titolo: 'Windows and Android only',
@@ -383,27 +556,53 @@ export default {
         {
           titolo: 'From outside it does not always work',
           testo: 'If your provider uses CGNAT the port stays closed. You need a public IP, an external server or a mesh VPN.'
+        },
+        {
+          titolo: 'Some features are missing',
+          testo: 'No voice calls, remote printing or Ctrl+Alt+Del. The Windows lock screen cannot be controlled.'
+        },
+        {
+          titolo: 'Both sides need updating',
+          testo: 'If one side keeps an old version, the session is not encrypted and files, chat and tools do not appear.'
+        },
+        {
+          titolo: 'Testing does not cover everything',
+          testo: 'The phone was tested on an emulator. Encryption uses standard algorithms, but no outside expert has reviewed the code.'
         }
       ]
     },
     download: {
       indice: 'Download',
-      titolo: 'Download 1.9.3',
-      intro: 'Beta released on 17 December 2026. Files are on GitHub Releases.',
+      titolo: 'Download 2.4.0',
+      intro: 'Released on 26 December 2026. Files are on GitHub Releases.',
       colFile: 'File',
       colDimensione: 'Size',
       righe: [
         {
-          nome: 'InfinityRemote-PC-Setup-1.9.3.exe',
-          desc: 'Windows 64-bit. Installer with the PC Host app and the server.',
-          dim: '38.1 MB'
+          nome: 'InfinityRemote-PC-Setup-2.4.0.exe',
+          desc: 'Windows 64-bit. Installer with the PC app and the server.',
+          dim: '38.8 MB'
         },
         {
-          nome: 'InfinityRemote-PC-Portable-1.9.3.zip',
+          nome: 'InfinityRemote-PC-Portable-2.4.0.zip',
           desc: 'Windows 64-bit. Portable version, no installation and no server.',
-          dim: '50.0 MB'
+          dim: '50.8 MB'
         },
-        { nome: 'InfinityRemote-Telefono-1.9.3.apk', desc: 'Android 7.0 or later. Signed with the debug key.', dim: '150.5 MB' }
+        {
+          nome: 'InfinityRemote-Telefono-2.4.0.apk',
+          desc: 'Android 7.0 or later. Installs over the previous version.',
+          dim: '36.0 MB'
+        },
+        {
+          nome: 'InfinityRemote-Telefono-2.4.0.zip',
+          desc: 'The same APK inside a ZIP, for sending over WhatsApp, which does not open APKs.',
+          dim: '36.0 MB'
+        },
+        {
+          nome: 'InfinityRemote-Server-2.4.0.exe',
+          desc: 'Windows 64-bit. Just the server, to run it on another PC.',
+          dim: '0.5 MB'
+        }
       ],
       dopo: 'After setup, start Server Rendez-vous first, then InfinityRemote PC (Host) from the Start menu. Windows asks for firewall permission: allow inbound UDP connections on the private network.',
       impronteSummary: 'Check the files: SHA-256 fingerprints',
@@ -415,7 +614,11 @@ export default {
         { nome: 'controller-pc.glb', desc: 'Controller PC: laptop with hinged lid.', dim: '86 KB' },
         { nome: 'telefono.glb', desc: 'Controller phone with stand and base.', dim: '89 KB' },
         { nome: 'prisma.glb', desc: 'Rendezvous server: glass prism with glowing edges.', dim: '165 KB' },
-        { nome: 'infinityremote-modelli.blend', desc: 'Blender project with the four models and materials.', dim: '287 KB' }
+        {
+          nome: 'infinityremote-modelli.blend',
+          desc: 'Blender project with the four models and materials.',
+          dim: '287 KB'
+        }
       ],
       copia: 'Copy fingerprint',
       copiata: 'Copied',
@@ -435,6 +638,14 @@ export default {
           a: 'No. The PC shows a 9-digit ID and, if you want, a password. The phone connects with those.'
         },
         {
+          q: 'Is the connection encrypted?',
+          a: 'Yes, from 2.3.0 onwards, if both devices are up to date. It uses X25519 and ChaCha20-Poly1305, with new keys for every session. Without a password, the two screens show a 6-digit code to compare.'
+        },
+        {
+          q: 'How do I update?',
+          a: 'Download the new files and install them over the ones you have, on the PC and on the phone. There is no need to uninstall. Update the server too, to see which devices are on.'
+        },
+        {
           q: 'Can I use it from outside my home?',
           a: 'Yes, if UDP port 21116 on the PC is reachable from the Internet. With the [[--upnp]] option the server opens it on the router. If your provider uses CGNAT it does not work.'
         },
@@ -450,17 +661,16 @@ export default {
       release: 'Release',
       readme: 'README',
       problema: 'Report an issue',
-      aggiornato: 'Site updated on 25 December 2026.'
+      aggiornato: 'Site updated on 26 December 2026.'
     },
     rete: {
       titolo: 'Try cutting the connection',
       modi: 'What controls what',
       m: [ 'Phone → PC', 'PC → PC', 'PC → phone' ],
-      beta: 'beta',
       taglia: 'Cut the direct connection',
       ripristina: 'Restore the connection',
       diretto: 'Direct connection, over UDP',
-      cerca: 'Direct link not responding: {s} s',
+      cerca: 'Direct link not responding: {s} s (slow motion)',
       relay: 'Traffic goes through the server (KCP relay)',
       log: 'The log of a real test'
     },
@@ -539,7 +749,7 @@ export default {
   es: {
     meta: {
       title: 'InfinityRemote – Control remoto de PC gratuito para Windows y Android',
-      description: 'Controla un PC Windows desde un teléfono Android o desde otro PC. Vídeo, audio, ratón y teclado en tu red, sin cuenta. Descarga gratuita para Windows y Android.'
+      description: 'Controla un PC Windows desde un teléfono Android o desde otro PC. Vídeo, audio, archivos, ratón y teclado con conexión cifrada, sin cuenta. Descarga gratuita para Windows y Android.'
     },
     nav: {
       salta: 'Saltar al contenido',
@@ -547,6 +757,7 @@ export default {
       principale: 'Principal',
       comeFunziona: 'Cómo funciona',
       funzioni: 'Funciones',
+      novita: 'Novedades',
       limiti: 'Límites',
       download: 'Descarga',
       domande: 'Preguntas',
@@ -558,19 +769,19 @@ export default {
       musica: 'Música'
     },
     hero: {
-      occhielloBeta: 'beta · Windows + Android',
+      occhielloBeta: 'Windows + Android',
       titolo: 'Controla un PC Windows desde el teléfono o desde otro PC.',
-      lead: 'InfinityRemote lleva la pantalla del PC al teléfono, con audio, ratón y teclado. El servidor que pone en contacto los dos dispositivos lo inicias tú, en tu PC: el vídeo viaja por tu red. No hace falta una cuenta.',
+      lead: 'InfinityRemote lleva la pantalla del PC al teléfono o a otro PC, con audio, ratón, teclado y archivos. La conexión está cifrada. El servidor que pone en contacto los dispositivos lo inicias tú, en tu PC, y no hace falta una cuenta.',
       btnWin: 'Descargar para Windows',
-      btnWinSub: 'Instalador 1.9.3 · 38,1 MB · 64 bits',
+      btnWinSub: 'Instalador 2.4.0 · 38,8 MB · 64 bits',
       btnAnd: 'Descargar para Android',
-      btnAndSub: 'APK 1.9.3 · 150,5 MB · Android 7.0+',
-      nota: 'Versión beta. El APK está firmado con la clave de depuración: sirve para probarlo, no para distribuirlo.',
+      btnAndSub: 'APK 2.4.0 · 36,0 MB · Android 7.0+',
+      nota: '¿Ya tienes una versión anterior? Instala la 2.4.0 encima, tanto en el PC como en el teléfono.',
       linkVersioni: 'Todas las versiones',
       linkCodice: 'Código en GitHub',
       logFile: 'controller.log',
       logPill: 'P2P DIRECTO · LAN',
-      logCaption: 'Fragmento del registro de una prueba real entre dos PC del 19 de diciembre de 2026, hecha con una versión de trabajo más reciente que la 1.9.3 publicada. Los ID están abreviados; el resto se reproduce tal cual.',
+      logCaption: 'Fragmento del registro de una prueba real entre dos PC del 19 de diciembre de 2026, hecha con una versión de trabajo. Los ID están abreviados; el resto se reproduce tal cual.',
       invito: 'Mueve el dedo o el ratón sobre la escena: el cursor del PC te sigue.'
     },
     come: {
@@ -594,18 +805,21 @@ export default {
           dove: 'Android 7.0 o posterior'
         }
       ],
-      dopo: 'Tras el contacto, vídeo, audio y órdenes pasan directamente entre los dos dispositivos. Si la conexión directa no lo consigue en unos 2,5 segundos, el servidor hace de intermediario.'
+      dopo: 'Tras el contacto, vídeo, audio y órdenes pasan directamente entre los dos dispositivos. Si la conexión directa no lo consigue en unos 0,8 segundos, el servidor hace de intermediario.'
     },
     funzioni: {
       indice: 'Funciones',
       titolo: 'Qué hace',
-      intro: 'Estas son las funciones de la versión 1.9.3.',
+      intro: 'Estas son las funciones de la versión 2.4.0.',
       voci: [
         {
           dt: 'Vídeo',
-          dd: '1920×1080 con H.264, H.265, VP9 y AV1. La codificación usa la tarjeta gráfica (AMD, NVIDIA, Intel) y pasa al software si no está disponible.'
+          dd: '1920×1080 hasta 60 fps con H.264, H.265, VP9 y AV1. La codificación usa la tarjeta gráfica (AMD, NVIDIA, Intel) y pasa al software si no está disponible. Si la red es lenta bajan la calidad y los fps, no la resolución.'
         },
-        { dt: 'Audio', dd: 'El audio del sistema del PC llega al teléfono en AAC, con unos 21 ms de latencia.' },
+        {
+          dt: 'Audio',
+          dd: 'El audio del sistema del PC llega al teléfono en AAC, con unos 21 ms de latencia.'
+        },
         {
           dt: 'Ratón y teclado',
           dd: 'Táctil o panel táctil, clic derecho, desplazamiento y teclado. Zoom con dos dedos hasta 4×. El puntero se ajusta en forma, tamaño y color.'
@@ -614,33 +828,103 @@ export default {
           dt: 'Red',
           dd: 'Conexión directa entre los dos dispositivos, por UDP. Si no funciona, el tráfico pasa por el servidor (retransmisión KCP).'
         },
-        { dt: 'Tres conexiones', dd: 'Teléfono → PC, PC → PC y PC → teléfono. Las dos últimas están en beta.' },
+        { dt: 'Tres conexiones', dd: 'Teléfono → PC, PC → PC y PC → teléfono.' },
         {
           dt: 'Acceso',
-          dd: 'Cada PC tiene un ID de 9 cifras y puede tener contraseña. El controlador envía solo la huella SHA-256 de la contraseña, no la contraseña.'
+          dd: 'Cada PC tiene un ID de 9 cifras y puede tener contraseña: el controlador envía solo su huella SHA-256. La sesión está cifrada y, con contraseña, también verificada.'
         },
         {
           dt: 'Fuera de casa',
           dd: 'Con la opción [[--upnp]] el servidor abre el puerto UDP 21116 en el router (UPnP o NAT-PMP) y comprueba que es accesible desde Internet.'
+        }
+      ],
+      altroTitolo: 'Y además',
+      altro: [
+        {
+          dt: 'Archivos y carpetas',
+          dd: 'Copia en los dos sentidos. Una transferencia interrumpida sigue desde donde se quedó y no detiene el vídeo.'
+        },
+        {
+          dt: 'Empresas y sedes',
+          dd: 'Una ficha para cada cliente, con dispositivos encendidos o apagados, tiempo de las sesiones e informe con los importes.'
+        },
+        { dt: 'Chat y pizarra', dd: 'Escribe a quien está delante del PC y dibuja sobre su pantalla.' },
+        {
+          dt: 'Herramientas para el PC',
+          dd: 'Estado y programas abiertos, comandos guardados, línea de comandos, bloqueo, reinicio y encendido a distancia.'
+        },
+        {
+          dt: 'Seguridad',
+          dd: 'Código en dos pasos, confirmación en cada conexión, permisos, dispositivos bloqueados y registro de accesos.'
+        },
+        { dt: 'De PC a PC', dd: 'Grabación de la sesión, capturas de pantalla y puertos de red redirigidos.' },
+        { dt: 'Reconexión', dd: 'Si se cae la red, la sesión se retoma sola. Tras un reinicio sigue en cuanto la app se abre de nuevo en el PC.' },
+        { dt: 'Siete idiomas', dd: 'Italiano, inglés, español, francés, alemán, portugués y rumano.' }
+      ]
+    },
+    novita: {
+      titolo: 'Qué ha cambiado',
+      intro: 'La 2.4.0 reúne también tres versiones de trabajo que nunca se publicaron. Si vienes de la 1.9.3, lo recibes todo en una sola actualización.',
+      tutte: 'Lista completa en GitHub (en italiano)',
+      versioni: [
+        {
+          v: '2.4.0',
+          data: '26 de diciembre de 2026',
+          cose: [
+            'Fichas de empresa con contacto, tarifa, sedes, tiempo de las sesiones e informe para exportar.',
+            'Pizarra, estado del PC, cierre de programas, teclas de Windows y comandos guardados.',
+            'Código en dos pasos, confirmación en cada conexión, dispositivos bloqueados, contraseña nueva tras cada sesión.',
+            'Reconexión automática e indicador de encendido o apagado en la agenda.',
+            'Corregida la lentitud con la ventana minimizada y los archivos lentos con Wi-Fi inestable.'
+          ]
+        },
+        {
+          v: '2.3.0',
+          data: '25 de diciembre de 2026, versión de trabajo',
+          cose: [
+            'Sesiones cifradas.',
+            'Archivos y carpetas, chat, agenda por sedes, solo ver, pantalla privada, línea de comandos.',
+            'Grabación, capturas y puertos de red desde el PC.',
+            'AV1 ya no se queda a 0 fps y las teclas de volumen del teléfono funcionan.'
+          ]
+        },
+        {
+          v: '2.2.0',
+          data: '25 de diciembre de 2026, versión de trabajo',
+          cose: [
+            'Conexión en unos 35 ms en red local y 0,8 s a través del servidor.',
+            'Unos 59 fps a 1920×1080 con 4 Mbps, medidos entre dos programas en el mismo PC.',
+            'Siete idiomas, interfaz renovada y APK de 150 a 34 MB.'
+          ]
+        },
+        {
+          v: '2.1.1',
+          data: '19 de diciembre de 2026, versión de trabajo',
+          cose: [
+            'Sesiones más sólidas: el cierre llega a los dos lados y las peticiones dobles no interrumpen nada.',
+            'Captura de pantalla también con Escritorio remoto activo. Mando conectado al teléfono.'
+          ]
+        },
+        {
+          v: '1.9.3',
+          data: '17 de diciembre de 2026',
+          cose: [ 'Correcciones en el vídeo, el decodificador del teléfono y el paso por el servidor.' ]
+        },
+        {
+          v: '1.9.2',
+          data: '15 de diciembre de 2026',
+          cose: [ 'Codificación con tarjetas gráficas NVIDIA, Intel y AMD.' ]
         }
       ]
     },
     limiti: {
       indice: 'Límites',
       titolo: 'Qué no hace',
-      intro: 'Frente a TeamViewer, AnyDesk y RustDesk tiene menos funciones y ningún servicio gestionado: el servidor lo inicias tú. Esto es lo demás.',
+      intro: 'Frente a TeamViewer y AnyDesk falta un servicio gestionado: el servidor lo inicias tú. Estos son los límites de la 2.4.0.',
       voci: [
         {
-          titolo: 'Es una beta',
-          testo: 'Las versiones publicadas son preliminares. La conexión teléfono → PC es la más probada. PC → PC y PC → teléfono siguen en pruebas.'
-        },
-        {
-          titolo: 'El APK está firmado con la clave de depuración',
-          testo: 'Sirve para las pruebas. Un APK con una clave distinta no actualiza el instalado: Android pide desinstalar la versión anterior, que pierde los datos.'
-        },
-        {
-          titolo: 'El tráfico no está cifrado',
-          testo: 'Vídeo, audio y órdenes viajan en claro. Úsalo en redes de confianza. Para conectarte desde fuera, pasa por una VPN.'
+          titolo: 'No tiene firma oficial',
+          testo: 'El APK usa la clave de depuración y los programas para Windows no están firmados. En el primer inicio, Android y Windows piden una confirmación más.'
         },
         {
           titolo: 'Solo Windows y Android',
@@ -649,30 +933,52 @@ export default {
         {
           titolo: 'Fuera de casa no siempre funciona',
           testo: 'Si el proveedor usa CGNAT, el puerto queda cerrado. Hacen falta una IP pública, un servidor externo o una VPN de malla.'
+        },
+        {
+          titolo: 'Faltan algunas funciones',
+          testo: 'No hay llamadas de voz, impresión remota ni Ctrl+Alt+Supr. La pantalla de bloqueo de Windows no se puede controlar.'
+        },
+        {
+          titolo: 'Hay que actualizar los dos lados',
+          testo: 'Si en un lado queda una versión antigua, la sesión no está cifrada y no aparecen archivos, chat ni herramientas.'
+        },
+        {
+          titolo: 'Las pruebas no lo cubren todo',
+          testo: 'El teléfono se ha probado en un emulador. El cifrado usa algoritmos estándar, pero ningún experto externo ha revisado el código.'
         }
       ]
     },
     download: {
       indice: 'Descarga',
-      titolo: 'Descarga la 1.9.3',
-      intro: 'Beta publicada el 17 de diciembre de 2026. Los archivos están en GitHub Releases.',
+      titolo: 'Descarga la 2.4.0',
+      intro: 'Publicada el 26 de diciembre de 2026. Los archivos están en GitHub Releases.',
       colFile: 'Archivo',
       colDimensione: 'Tamaño',
       righe: [
         {
-          nome: 'InfinityRemote-PC-Setup-1.9.3.exe',
-          desc: 'Windows 64 bits. Instalador con la app PC Host y el servidor.',
-          dim: '38,1 MB'
+          nome: 'InfinityRemote-PC-Setup-2.4.0.exe',
+          desc: 'Windows 64 bits. Instalador con la app para PC y el servidor.',
+          dim: '38,8 MB'
         },
         {
-          nome: 'InfinityRemote-PC-Portable-1.9.3.zip',
+          nome: 'InfinityRemote-PC-Portable-2.4.0.zip',
           desc: 'Windows 64 bits. Versión portátil, sin instalación y sin servidor.',
-          dim: '50,0 MB'
+          dim: '50,8 MB'
         },
         {
-          nome: 'InfinityRemote-Telefono-1.9.3.apk',
-          desc: 'Android 7.0 o posterior. Firmado con la clave de depuración.',
-          dim: '150,5 MB'
+          nome: 'InfinityRemote-Telefono-2.4.0.apk',
+          desc: 'Android 7.0 o posterior. Se instala sobre la versión anterior.',
+          dim: '36,0 MB'
+        },
+        {
+          nome: 'InfinityRemote-Telefono-2.4.0.zip',
+          desc: 'El mismo APK dentro de un ZIP, para enviarlo por WhatsApp, que no abre los APK.',
+          dim: '36,0 MB'
+        },
+        {
+          nome: 'InfinityRemote-Server-2.4.0.exe',
+          desc: 'Windows 64 bits. Solo el servidor, para ponerlo en otro PC.',
+          dim: '0,5 MB'
         }
       ],
       dopo: 'Tras la instalación, inicia primero Server Rendez-vous y luego InfinityRemote PC (Host) desde el menú Inicio. Windows pide permiso para el cortafuegos: basta con permitir las conexiones UDP entrantes en la red privada.',
@@ -684,7 +990,11 @@ export default {
         { nome: 'host.glb', desc: 'PC Host: monitor, teclado y ratón.', dim: '134 KB' },
         { nome: 'controller-pc.glb', desc: 'PC controlador: portátil con tapa articulada.', dim: '86 KB' },
         { nome: 'telefono.glb', desc: 'Teléfono controlador con soporte y base.', dim: '89 KB' },
-        { nome: 'prisma.glb', desc: 'Servidor rendez-vous: prisma de vidrio con bordes luminosos.', dim: '165 KB' },
+        {
+          nome: 'prisma.glb',
+          desc: 'Servidor rendez-vous: prisma de vidrio con bordes luminosos.',
+          dim: '165 KB'
+        },
         {
           nome: 'infinityremote-modelli.blend',
           desc: 'Proyecto de Blender con los cuatro modelos y los materiales.',
@@ -709,6 +1019,14 @@ export default {
           a: 'No. El PC muestra un ID de 9 cifras y, si quieres, una contraseña. El teléfono se conecta con ellos.'
         },
         {
+          q: '¿La conexión está cifrada?',
+          a: 'Sí, desde la 2.3.0, si los dos dispositivos están actualizados. Usa X25519 y ChaCha20-Poly1305, con claves nuevas en cada sesión. Sin contraseña, las dos pantallas muestran un código de 6 cifras para compararlo.'
+        },
+        {
+          q: '¿Cómo actualizo?',
+          a: 'Descarga los archivos nuevos e instálalos sobre los que tienes, en el PC y en el teléfono. No hace falta desinstalar. Actualiza también el servidor para ver qué dispositivos están encendidos.'
+        },
+        {
           q: '¿Se puede usar desde fuera de casa?',
           a: 'Sí, si el puerto UDP 21116 del PC es accesible desde Internet. Con la opción [[--upnp]] el servidor lo abre en el router. Si el proveedor usa CGNAT, no funciona.'
         },
@@ -724,17 +1042,16 @@ export default {
       release: 'Release',
       readme: 'README',
       problema: 'Informar de un problema',
-      aggiornato: 'Sitio actualizado el 25 de diciembre de 2026.'
+      aggiornato: 'Sitio actualizado el 26 de diciembre de 2026.'
     },
     rete: {
       titolo: 'Prueba a cortar la conexión',
       modi: 'Quién controla qué',
       m: [ 'Teléfono → PC', 'PC → PC', 'PC → teléfono' ],
-      beta: 'beta',
       taglia: 'Corta la conexión directa',
       ripristina: 'Restablece la conexión',
       diretto: 'Conexión directa, por UDP',
-      cerca: 'La directa no responde: {s} s',
+      cerca: 'La directa no responde: {s} s (a cámara lenta)',
       relay: 'El tráfico pasa por el servidor (relay KCP)',
       log: 'El registro de una prueba real'
     },
@@ -813,7 +1130,7 @@ export default {
   fr: {
     meta: {
       title: 'InfinityRemote – Contrôle à distance de PC gratuit pour Windows et Android',
-      description: 'Contrôlez un PC Windows depuis un téléphone Android ou un autre PC. Vidéo, audio, souris et clavier sur votre réseau, sans compte. Téléchargement gratuit pour Windows et Android.'
+      description: 'Contrôlez un PC Windows depuis un téléphone Android ou un autre PC. Vidéo, audio, fichiers, souris et clavier avec une connexion chiffrée, sans compte. Téléchargement gratuit pour Windows et Android.'
     },
     nav: {
       salta: 'Aller au contenu',
@@ -821,6 +1138,7 @@ export default {
       principale: 'Principale',
       comeFunziona: 'Fonctionnement',
       funzioni: 'Fonctions',
+      novita: 'Nouveautés',
       limiti: 'Limites',
       download: 'Téléchargement',
       domande: 'Questions',
@@ -832,19 +1150,19 @@ export default {
       musica: 'Musique'
     },
     hero: {
-      occhielloBeta: 'beta · Windows + Android',
+      occhielloBeta: 'Windows + Android',
       titolo: 'Contrôlez un PC Windows depuis le téléphone ou depuis un autre PC.',
-      lead: "InfinityRemote affiche l'écran du PC sur le téléphone, avec l'audio, la souris et le clavier. Le serveur qui met les deux appareils en contact, c'est vous qui le lancez, sur votre PC : la vidéo passe par votre réseau. Aucun compte nécessaire.",
+      lead: "InfinityRemote affiche l'écran du PC sur le téléphone ou sur un autre PC, avec l'audio, la souris, le clavier et les fichiers. La connexion est chiffrée. Le serveur qui met les appareils en contact, c'est vous qui le lancez, sur votre PC, et aucun compte n'est nécessaire.",
       btnWin: 'Télécharger pour Windows',
-      btnWinSub: 'Installation 1.9.3 · 38,1 Mo · 64 bits',
+      btnWinSub: 'Installation 2.4.0 · 38,8 Mo · 64 bits',
       btnAnd: 'Télécharger pour Android',
-      btnAndSub: 'APK 1.9.3 · 150,5 Mo · Android 7.0+',
-      nota: "Version bêta. L'APK est signé avec la clé de débogage : convient pour les essais, pas pour la distribution.",
+      btnAndSub: 'APK 2.4.0 · 36,0 Mo · Android 7.0+',
+      nota: 'Vous avez déjà une version précédente ? Installez la 2.4.0 par-dessus, sur le PC et sur le téléphone.',
       linkVersioni: 'Toutes les versions',
       linkCodice: 'Code sur GitHub',
       logFile: 'controller.log',
       logPill: 'P2P DIRECT · LAN',
-      logCaption: "Extrait du journal d'un essai réel entre deux PC du 19 décembre 2026, réalisé avec une version de travail plus récente que la 1.9.3 publiée. Les ID sont abrégés, le reste est reproduit tel quel.",
+      logCaption: "Extrait du journal d'un essai réel entre deux PC du 19 décembre 2026, réalisé avec une version de travail. Les ID sont abrégés, le reste est reproduit tel quel.",
       invito: 'Passez le doigt ou la souris sur la scène : le curseur du PC vous suit.'
     },
     come: {
@@ -868,18 +1186,21 @@ export default {
           dove: 'Android 7.0 ou version ultérieure'
         }
       ],
-      dopo: "Après le contact, la vidéo, l'audio et les commandes passent directement entre les deux appareils. Si la connexion directe n'y arrive pas en 2,5 secondes environ, le serveur sert d'intermédiaire."
+      dopo: "Après le contact, la vidéo, l'audio et les commandes passent directement entre les deux appareils. Si la connexion directe n'y arrive pas en 0,8 seconde environ, le serveur sert d'intermédiaire."
     },
     funzioni: {
       indice: 'Fonctions',
       titolo: "Ce qu'il fait",
-      intro: 'Voici les fonctions de la version 1.9.3.',
+      intro: 'Voici les fonctions de la version 2.4.0.',
       voci: [
         {
           dt: 'Vidéo',
-          dd: "1920×1080 avec H.264, H.265, VP9 et AV1. L'encodage utilise la carte graphique (AMD, NVIDIA, Intel) et passe au logiciel si elle n'est pas disponible."
+          dd: "1920×1080 jusqu'à 60 fps avec H.264, H.265, VP9 et AV1. L'encodage utilise la carte graphique (AMD, NVIDIA, Intel) et passe au logiciel si elle n'est pas disponible. Si le réseau est lent, la qualité et les fps baissent, pas la résolution."
         },
-        { dt: 'Audio', dd: "L'audio du système du PC arrive sur le téléphone en AAC, avec environ 21 ms de latence." },
+        {
+          dt: 'Audio',
+          dd: "L'audio du système du PC arrive sur le téléphone en AAC, avec environ 21 ms de latence."
+        },
         {
           dt: 'Souris et clavier',
           dd: 'Tactile ou pavé tactile, clic droit, défilement et clavier. Zoom à deux doigts jusqu’à 4×. Le pointeur se règle en forme, taille et couleur.'
@@ -888,33 +1209,106 @@ export default {
           dt: 'Réseau',
           dd: 'Connexion directe entre les deux appareils, sur UDP. Si elle échoue, le trafic passe par le serveur (relais KCP).'
         },
-        { dt: 'Trois connexions', dd: 'Téléphone → PC, PC → PC et PC → téléphone. Les deux dernières sont en bêta.' },
+        { dt: 'Trois connexions', dd: 'Téléphone → PC, PC → PC et PC → téléphone.' },
         {
           dt: 'Accès',
-          dd: "Chaque PC a un ID à 9 chiffres et peut avoir un mot de passe. Le contrôleur envoie seulement l'empreinte SHA-256 du mot de passe, pas le mot de passe."
+          dd: "Chaque PC a un ID à 9 chiffres et peut avoir un mot de passe : le contrôleur n'envoie que son empreinte SHA-256. La session est chiffrée et, avec le mot de passe, également vérifiée."
         },
         {
           dt: 'Hors de chez vous',
           dd: "Avec l'option [[--upnp]], le serveur ouvre le port UDP 21116 sur le routeur (UPnP ou NAT-PMP) et vérifie qu'il est joignable depuis Internet."
+        }
+      ],
+      altroTitolo: 'Et aussi',
+      altro: [
+        {
+          dt: 'Fichiers et dossiers',
+          dd: "Copie dans les deux sens. Un transfert interrompu reprend là où il s'était arrêté et ne bloque pas la vidéo."
+        },
+        {
+          dt: 'Entreprises et sites',
+          dd: 'Une fiche par client, avec les appareils allumés ou éteints, le temps des sessions et un rapport avec les montants.'
+        },
+        { dt: 'Chat et tableau blanc', dd: 'Écrivez à la personne devant le PC et dessinez sur son écran.' },
+        {
+          dt: 'Outils pour le PC',
+          dd: 'État et programmes ouverts, commandes enregistrées, ligne de commande, verrouillage, redémarrage et allumage à distance.'
+        },
+        {
+          dt: 'Sécurité',
+          dd: 'Code en deux étapes, confirmation à chaque connexion, autorisations, appareils bloqués et journal des accès.'
+        },
+        { dt: 'De PC à PC', dd: "Enregistrement de la session, captures d'écran et ports réseau redirigés." },
+        {
+          dt: 'Reconnexion',
+          dd: "Si le réseau tombe, la session reprend toute seule. Après un redémarrage, elle repart dès que l'application se rouvre sur le PC."
+        },
+        { dt: 'Sept langues', dd: 'Italien, anglais, espagnol, français, allemand, portugais et roumain.' }
+      ]
+    },
+    novita: {
+      titolo: 'Ce qui a changé',
+      intro: 'La 2.4.0 réunit aussi trois versions de travail jamais publiées. Si vous venez de la 1.9.3, vous recevez tout en une seule mise à jour.',
+      tutte: 'Liste complète sur GitHub (en italien)',
+      versioni: [
+        {
+          v: '2.4.0',
+          data: '26 décembre 2026',
+          cose: [
+            "Fiches d'entreprise avec contact, tarif, sites, temps des sessions et rapport à exporter.",
+            'Tableau blanc, état du PC, fermeture des programmes, touches Windows et commandes enregistrées.',
+            'Code en deux étapes, confirmation à chaque connexion, appareils bloqués, nouveau mot de passe après chaque session.',
+            "Reconnexion automatique et pastilles allumé/éteint dans le carnet d'adresses.",
+            'Corrigés : les ralentissements avec la fenêtre réduite et les fichiers lents en Wi-Fi instable.'
+          ]
+        },
+        {
+          v: '2.3.0',
+          data: '25 décembre 2026, version de travail',
+          cose: [
+            'Sessions chiffrées.',
+            "Fichiers et dossiers, chat, carnet d'adresses par site, affichage seul, écran privé, ligne de commande.",
+            'Enregistrement, captures et ports réseau depuis le PC.',
+            'AV1 ne reste plus à 0 fps et les touches de volume du téléphone fonctionnent.'
+          ]
+        },
+        {
+          v: '2.2.0',
+          data: '25 décembre 2026, version de travail',
+          cose: [
+            'Connexion en 35 ms environ sur le réseau local et 0,8 s en passant par le serveur.',
+            'Environ 59 fps en 1920×1080 avec 4 Mbps, mesurés entre deux programmes sur le même PC.',
+            'Sept langues, interface revue et APK de 150 à 34 Mo.'
+          ]
+        },
+        {
+          v: '2.1.1',
+          data: '19 décembre 2026, version de travail',
+          cose: [
+            "Sessions plus solides : la fermeture arrive des deux côtés et les demandes en double n'interrompent rien.",
+            "Capture de l'écran même avec le Bureau à distance actif. Manette reliée au téléphone."
+          ]
+        },
+        {
+          v: '1.9.3',
+          data: '17 décembre 2026',
+          cose: [ 'Corrections de la vidéo, du décodeur du téléphone et du passage par le serveur.' ]
+        },
+        {
+          v: '1.9.2',
+          data: '15 décembre 2026',
+          cose: [ 'Encodage avec les cartes graphiques NVIDIA, Intel et AMD.' ]
         }
       ]
     },
     limiti: {
       indice: 'Limites',
       titolo: "Ce qu'il ne fait pas",
-      intro: "Par rapport à TeamViewer, AnyDesk et RustDesk, il a moins de fonctions et aucun service géré : le serveur, c'est vous qui le lancez. Voici le reste.",
+      intro: "Contrairement à TeamViewer et AnyDesk, il n'y a pas de service géré : le serveur, c'est vous qui le lancez. Voici les limites de la 2.4.0.",
       voci: [
         {
-          titolo: "C'est une bêta",
-          testo: 'Les versions publiées sont préliminaires. La liaison téléphone → PC est la plus testée. PC → PC et PC → téléphone sont encore à l’essai.'
-        },
-        {
-          titolo: "L'APK est signé avec la clé de débogage",
-          testo: 'Cela convient pour les essais. Un APK avec une autre clé ne met pas à jour celui déjà installé : Android demande de désinstaller la version précédente, qui perd ses données.'
-        },
-        {
-          titolo: "Le trafic n'est pas chiffré",
-          testo: "Vidéo, audio et commandes circulent en clair. Utilisez-le sur des réseaux de confiance. Pour vous connecter de l'extérieur, passez par un VPN."
+          titolo: "Il n'a pas de signature officielle",
+          testo: "L'APK utilise la clé de débogage et les programmes Windows ne sont pas signés. Au premier lancement, Android et Windows demandent une confirmation de plus."
         },
         {
           titolo: 'Windows et Android uniquement',
@@ -923,30 +1317,52 @@ export default {
         {
           titolo: "De l'extérieur, cela ne marche pas toujours",
           testo: "Si le fournisseur d'accès utilise le CGNAT, le port reste fermé. Il faut une IP publique, un serveur externe ou un VPN maillé."
+        },
+        {
+          titolo: 'Il manque quelques fonctions',
+          testo: "Pas d'appels vocaux, d'impression à distance ni de Ctrl+Alt+Suppr. L'écran de verrouillage de Windows ne peut pas être contrôlé."
+        },
+        {
+          titolo: 'Il faut mettre à jour les deux côtés',
+          testo: "Si un côté garde une ancienne version, la session n'est pas chiffrée et les fichiers, le chat et les outils n'apparaissent pas."
+        },
+        {
+          titolo: 'Les essais ne couvrent pas tout',
+          testo: "Le téléphone a été testé sur un émulateur. Le chiffrement utilise des algorithmes standard, mais aucun expert externe n'a vérifié le code."
         }
       ]
     },
     download: {
       indice: 'Téléchargement',
-      titolo: 'Téléchargez la 1.9.3',
-      intro: 'Bêta publiée le 17 décembre 2026. Les fichiers sont sur GitHub Releases.',
+      titolo: 'Téléchargez la 2.4.0',
+      intro: 'Publiée le 26 décembre 2026. Les fichiers sont sur GitHub Releases.',
       colFile: 'Fichier',
       colDimensione: 'Taille',
       righe: [
         {
-          nome: 'InfinityRemote-PC-Setup-1.9.3.exe',
-          desc: "Windows 64 bits. Programme d'installation avec l'application PC Host et le serveur.",
-          dim: '38,1 Mo'
+          nome: 'InfinityRemote-PC-Setup-2.4.0.exe',
+          desc: "Windows 64 bits. Programme d'installation avec l'application PC et le serveur.",
+          dim: '38,8 Mo'
         },
         {
-          nome: 'InfinityRemote-PC-Portable-1.9.3.zip',
+          nome: 'InfinityRemote-PC-Portable-2.4.0.zip',
           desc: 'Windows 64 bits. Version portable, sans installation et sans serveur.',
-          dim: '50,0 Mo'
+          dim: '50,8 Mo'
         },
         {
-          nome: 'InfinityRemote-Telefono-1.9.3.apk',
-          desc: 'Android 7.0 ou version ultérieure. Signé avec la clé de débogage.',
-          dim: '150,5 Mo'
+          nome: 'InfinityRemote-Telefono-2.4.0.apk',
+          desc: "Android 7.0 ou version ultérieure. S'installe par-dessus la version précédente.",
+          dim: '36,0 Mo'
+        },
+        {
+          nome: 'InfinityRemote-Telefono-2.4.0.zip',
+          desc: "Le même APK dans un ZIP, pour l'envoyer par WhatsApp, qui n'ouvre pas les APK.",
+          dim: '36,0 Mo'
+        },
+        {
+          nome: 'InfinityRemote-Server-2.4.0.exe',
+          desc: 'Windows 64 bits. Le serveur seul, pour le mettre sur un autre PC.',
+          dim: '0,5 Mo'
         }
       ],
       dopo: "Après l'installation, démarrez d'abord Server Rendez-vous, puis InfinityRemote PC (Host) depuis le menu Démarrer. Windows demande l'autorisation pour le pare-feu : autorisez les connexions UDP entrantes sur le réseau privé.",
@@ -956,10 +1372,22 @@ export default {
       modelliIntro: 'Les modèles de la scène sont faits dans Blender et exportés en GLB, le format que charge le site. Vous pouvez les télécharger et les ouvrir dans Blender : le projet contient les quatre modèles, les matériaux et les pièces nommées.',
       modelli: [
         { nome: 'host.glb', desc: 'PC Host : moniteur, clavier et souris.', dim: '134 KB' },
-        { nome: 'controller-pc.glb', desc: 'PC contrôleur : ordinateur portable avec capot articulé.', dim: '86 KB' },
+        {
+          nome: 'controller-pc.glb',
+          desc: 'PC contrôleur : ordinateur portable avec capot articulé.',
+          dim: '86 KB'
+        },
         { nome: 'telefono.glb', desc: 'Téléphone contrôleur avec support et base.', dim: '89 KB' },
-        { nome: 'prisma.glb', desc: 'Serveur rendez-vous : prisme de verre avec arêtes lumineuses.', dim: '165 KB' },
-        { nome: 'infinityremote-modelli.blend', desc: 'Projet Blender avec les quatre modèles et les matériaux.', dim: '287 KB' }
+        {
+          nome: 'prisma.glb',
+          desc: 'Serveur rendez-vous : prisme de verre avec arêtes lumineuses.',
+          dim: '165 KB'
+        },
+        {
+          nome: 'infinityremote-modelli.blend',
+          desc: 'Projet Blender avec les quatre modèles et les matériaux.',
+          dim: '287 KB'
+        }
       ],
       copia: 'Copier l’empreinte',
       copiata: 'Copiée',
@@ -979,6 +1407,14 @@ export default {
           a: "Non. Le PC affiche un ID à 9 chiffres et, si vous voulez, un mot de passe. Le téléphone s'y connecte avec ceux-ci."
         },
         {
+          q: 'La connexion est-elle chiffrée ?',
+          a: 'Oui, à partir de la 2.3.0, si les deux appareils sont à jour. Elle utilise X25519 et ChaCha20-Poly1305, avec de nouvelles clés à chaque session. Sans mot de passe, les deux écrans affichent un code à 6 chiffres à comparer.'
+        },
+        {
+          q: 'Comment mettre à jour ?',
+          a: 'Téléchargez les nouveaux fichiers et installez-les par-dessus ceux que vous avez, sur le PC et sur le téléphone. Inutile de désinstaller. Mettez aussi à jour le serveur pour voir quels appareils sont allumés.'
+        },
+        {
           q: "Peut-on l'utiliser depuis l'extérieur ?",
           a: "Oui, si le port UDP 21116 du PC est joignable depuis Internet. Avec l'option [[--upnp]], le serveur l'ouvre sur le routeur. Si le fournisseur d'accès utilise le CGNAT, cela ne fonctionne pas."
         },
@@ -994,17 +1430,16 @@ export default {
       release: 'Version',
       readme: 'README',
       problema: 'Signaler un problème',
-      aggiornato: 'Site mis à jour le 25 décembre 2026.'
+      aggiornato: 'Site mis à jour le 26 décembre 2026.'
     },
     rete: {
       titolo: 'Essayez de couper la connexion',
       modi: 'Qui contrôle quoi',
       m: [ 'Téléphone → PC', 'PC → PC', 'PC → téléphone' ],
-      beta: 'bêta',
       taglia: 'Couper la connexion directe',
       ripristina: 'Rétablir la connexion',
       diretto: 'Connexion directe, en UDP',
-      cerca: 'La liaison directe ne répond pas : {s} s',
+      cerca: 'La liaison directe ne répond pas : {s} s (au ralenti)',
       relay: 'Le trafic passe par le serveur (relais KCP)',
       log: 'Le journal d’un essai réel'
     },

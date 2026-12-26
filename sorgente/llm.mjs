@@ -1,7 +1,7 @@
 // File di solo testo per gli LLM, scritti dagli stessi testi del sito: così restano sempre allineati.
 // llms.txt è l'indice (formato llmstxt.org), llms-full*.txt sono i contenuti completi in ogni lingua.
-import fs from 'node:fs'; import path from 'node:path'; import testi from './testi.mjs'; import { REPO, RILASCI, IMPRONTE, LINGUE } from './pagina.mjs';
-const SITO = 'https://flaviofarina2013-wq.github.io/infinityremote/', DL = RILASCI + '/download/v1.9.3/', cod = s => s.replace(/\[\[(.+?)\]\]/g, '`$1`').replace(/<[^>]+>/g, '');
+import fs from 'node:fs'; import path from 'node:path'; import testi from './testi.mjs'; import { REPO, RILASCI, DL, VERSIONE, IMPRONTE, LINGUE } from './pagina.mjs';
+const SITO = 'https://flaviofarina2013-wq.github.io/infinityremote/', cod = s => s.replace(/\[\[(.+?)\]\]/g, '`$1`').replace(/<[^>]+>/g, '');
 const T = {
   it: { full: 'testo completo del sito', fonte: 'Sito', repo: 'Codice', rel: 'Versioni', leggi: 'Come leggere il sito', leggiT: 'Il sito è una pagina sola, pubblica, senza accesso, senza captcha e senza cookie banner. Il testo italiano è già nell’HTML e si legge anche senza JavaScript. La scena 3D, le animazioni, la musica e il minigioco sono decorativi: tutte le informazioni sono anche in questo file.', demo: 'Prove interattive nella pagina', altre: 'Altre lingue', imp: 'SHA-256' },
   en: { full: 'full text of the site', fonte: 'Site', repo: 'Code', rel: 'Releases', leggi: 'How to read the site', leggiT: 'The site is a single public page with no login, no captcha and no cookie banner. The Italian text is already in the HTML and can be read without JavaScript; the other languages need JavaScript in the page, so use these text files. The 3D scene, animations, music and minigame are decorative: all the information is also in this file.', demo: 'Interactive demos on the page', altre: 'Other languages', imp: 'SHA-256' },
@@ -38,7 +38,8 @@ function completo(l) {
   p(`- ${x.fonte}: ${SITO}${l === 'it' ? '' : '?lang=' + l}`, `- ${x.repo}: ${REPO}`, `- ${x.rel}: ${RILASCI}`, `- ${t.pie.aggiornato}`, `- ${x.altre}: ${LINGUE.filter(([i]) => i !== l).map(([i, n]) => `[${n}](${SITO}${nomeFile(i)})`).join(', ')}`);
   p(t.hero.nota);
   p(`## ${t.nav.comeFunziona}`, '', `${t.come.titolo}. ${t.come.intro}`, '', ...t.come.passi.map((q, i) => `${i + 1}. ${q.titolo}: ${q.testo} (${q.dove})`), '', t.come.dopo);
-  p(`## ${t.funzioni.titolo}`, '', t.funzioni.intro, '', ...t.funzioni.voci.map(v => `- ${v.dt}: ${cod(v.dd)}`));
+  p(`## ${t.funzioni.titolo}`, '', t.funzioni.intro, '', ...[...t.funzioni.voci, ...t.funzioni.altro].map(v => `- ${v.dt}: ${cod(v.dd)}`));
+  p(`## ${t.novita.titolo}`, '', t.novita.intro, '', ...t.novita.versioni.flatMap(v => [`### ${v.v} (${v.data})`, '', ...v.cose.map(c => `- ${c}`), '']).slice(0, -1));
   p(`## ${t.limiti.titolo}`, '', t.limiti.intro, '', ...t.limiti.voci.map(v => `- ${v.titolo}: ${cod(v.testo)}`));
   p(`## ${d.titolo}`, '', d.intro, '', ...d.righe.map((q, i) => `- [${q.nome}](${DL}${q.nome}) (${q.dim}): ${q.desc} ${x.imp}: \`${IMPRONTE[i]}\``), '', d.dopo);
   p(`## ${t.domande.titolo}`, '', ...t.domande.voci.flatMap(v => [`### ${v.q}`, '', cod(v.a), '']).slice(0, -1));
@@ -50,15 +51,17 @@ function completo(l) {
 }
 const indice = () => `# InfinityRemote (Controllo Remoto)
 
-> InfinityRemote, chiamato anche Controllo Remoto, è un programma gratuito per controllare un PC Windows da un telefono Android o da un altro PC, con video, audio, mouse e tastiera. Funziona sulla rete locale e, aprendo la porta UDP 21116, anche da fuori casa. Il server lo avvia l'utente sul proprio PC e non serve un account.
+> InfinityRemote, chiamato anche Controllo Remoto, è un programma gratuito per controllare un PC Windows da un telefono Android o da un altro PC, con video, audio, file, mouse e tastiera. Il collegamento è cifrato. Funziona sulla rete locale e, aprendo la porta UDP 21116, anche da fuori casa. Il server lo avvia l'utente sul proprio PC e non serve un account.
 
-- Ultima versione: 1.9.3, beta (pre-release), pubblicata il 17 dicembre 2026
+- Ultima versione: ${VERSIONE}, pubblicata il 26 dicembre 2026
 - Piattaforme: Windows 64 bit e Android 7.0 o successivo. Non ci sono versioni per macOS, iOS o Linux
 - Prezzo: gratuito, senza account, abbonamenti o acquisti
 - Video: 1920×1080 con H.264, H.265, VP9 e AV1. Audio del PC in AAC, circa 21 ms di latenza
 - Rete: collegamento diretto su UDP; se non riesce, passa dal server (relay KCP)
-- Collegamenti: telefono → PC (il più provato), PC → PC e PC → telefono (beta)
-- Limite importante: il traffico non è cifrato, quindi va usato su reti fidate
+- Collegamenti: telefono → PC, PC → PC e PC → telefono
+- Sicurezza: sessioni cifrate (X25519, ChaCha20-Poly1305) se tutti e due i dispositivi hanno la 2.4.0; password, codice in due passaggi, conferma a ogni connessione
+- Funzioni: file e cartelle, chat, lavagna, rubrica per aziende e sedi, stato del PC, riga di comando, registrazione dal PC
+- Limiti: APK con chiave di debug e programmi Windows non firmati; niente chiamate vocali, stampa remota e Ctrl+Alt+Canc; nessun servizio gestito
 - Lingue del sito: italiano, inglese, spagnolo e francese
 - Accesso: i testi qui sotto sono pubblici, senza login né captcha
 - Parole chiave: controllo remoto, desktop remoto, accesso remoto, assistenza remota, PC da telefono, Android, Windows, LAN, P2P, relay KCP, alternativa gratuita a TeamViewer, AnyDesk e RustDesk
@@ -68,6 +71,7 @@ ${LINGUE.map(([l, n]) => `- [${n}](${SITO}${nomeFile(l)}): ${T[l].full}`).join('
 
 ## Progetto
 - [README](https://raw.githubusercontent.com/flaviofarina2013-wq/infinityremote/main/README.md): installazione, uso, diagnostica e compilazione
+- [Novità](https://raw.githubusercontent.com/flaviofarina2013-wq/infinityremote/main/CHANGELOG.md): che cosa è cambiato in ogni versione
 - [Protocollo](https://raw.githubusercontent.com/flaviofarina2013-wq/infinityremote/main/PROTOCOL.md): formato dei pacchetti
 - [Repository](${REPO}): codice del server, dell'app PC e dell'app Telefono
 - [Versioni](${RILASCI}): file da scaricare
