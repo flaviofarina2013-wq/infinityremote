@@ -26,7 +26,8 @@ export async function creaCinema({ calmo, testi, connetti, musica }) {
 
   /* quadro: misure e qualità */
   function misura() { const r = quadro.getBoundingClientRect(), w = quadro.offsetWidth, h = quadro.offsetHeight; if (!w || !r) return; W = w; H = h; const d = min(devicePixelRatio || 1, mobile ? 1.6 : 1.5), tetto = min(1, Math.sqrt((mobile ? 1.15e6 : 2.6e6) / (w * h * d * d))), k = [w, h, d, q].join(); if (k === mis) return; mis = k; film.misura(w, h, d * tetto, q); disegnato = -1; }
-  const tempi = []; let livello = 0; function vigila(ms) { if (ms > 120 || ms < 3) return; tempi.push(ms); if (tempi.length < 40) return; const o = [...tempi].sort((a, b) => a - b), m = o[20]; tempi.length = 0; if (m > 21 && livello < 5) { livello++; q = max(.42, q * max(.72, min(.9, Math.sqrt(17 / m)))); mis = ''; misura(); } }
+  /* se tre riduzioni non cambiano nulla il limite è del browser, non della scheda grafica: si torna nitidi */
+  const tempi = []; let livello = 0, m0 = 0, q0 = 1; function vigila(ms) { if (ms > 120 || ms < 3) return; tempi.push(ms); if (tempi.length < 40) return; const o = [...tempi].sort((a, b) => a - b), m = o[20]; tempi.length = 0; if (livello === 3 && m > m0 * .9) { livello = 5; q = q0; mis = ''; misura(); return; } if (m > 21 && livello < 5) { if (!livello) { m0 = m; q0 = q; } livello++; q = max(.42, q * max(.72, min(.9, Math.sqrt(17 / m)))); mis = ''; misura(); } }
 
   function passo(ora) {
     if (!sez) return; const r = quadro.getBoundingClientRect(), alt = innerHeight, visibile = min(r.bottom, alt) - max(r.top, 0); vista = visibile > alt * .02;
