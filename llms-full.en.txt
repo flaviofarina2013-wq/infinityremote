@@ -20,6 +20,21 @@ Three steps, on your network. The PC to control runs Windows. The phone and the 
 
 After contact, video, audio and commands go directly between the two devices. If the direct connection does not succeed within about 0.8 seconds, the server relays the traffic.
 
+## How it works, in 56 seconds
+
+A commercial your browser draws frame by frame. There is no video to download.
+
+- The PC and you: Your PC is there. You are here.
+- Three steps: Three steps.
+- The server: Start the server. It runs on your PC.
+- The ID: Open the app on the PC. Its ID appears.
+- The phone: Type the ID on the phone.
+- The connection: Direct connection. Encrypted. Your PC screen, in your hand.
+- Touch and control: You tap here. It happens there.
+- Road closed: Road closed? The server steps in.
+- What gets through: Video. Audio. Files. PC to PC, too.
+- InfinityRemote: Free. No account.
+
 ## What it does
 
 These are the features of version 2.4.0.
@@ -129,7 +144,7 @@ On their PC install the setup, start the server and the Host app, and read the 9
 
 ## How to read the site
 
-The site is a single public page with no login, no captcha and no cookie banner. The Italian text is already in the HTML and can be read without JavaScript; the other languages need JavaScript in the page, so use these text files. The 3D scene, animations, music and minigame are decorative: all the information is also in this file.
+The site is a single public page with no login, no captcha and no cookie banner. The Italian text is already in the HTML and can be read without JavaScript; the other languages need JavaScript in the page, so use these text files. The 3D scene, animations and music are decorative: all the information is also in this file.
 
 ## Interactive demos on the page
 
@@ -138,7 +153,6 @@ The site is a single public page with no login, no captcha and no cookie banner.
 - Audio: Two clicks: the PC on the left, the phone on the right 21 milliseconds later. Easier to hear with headphones.
 - SHA-256: Only this fingerprint travels over the network. Your browser computes it now and it never leaves this page. Do not use a real password.
 - Inside the connection: A frame leaves the PC and crosses your network. Follow it.
-- Open port: A minigame. You are the cursor: fly along the connection, go through the open ports and collect the pixels. You have three tries. On a phone, drag your finger. On a PC, use the mouse or the arrow keys.
 
 ## 3D models in Blender
 

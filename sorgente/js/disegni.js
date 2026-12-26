@@ -46,7 +46,7 @@ export function appHost(g, w, h, cifre, luce) {
   g.fillStyle = '#c8f751'; g.fillRect(x + w * .05, y + h * .6, (a - w * .1) * (luce ? 1 : .35), h * .012);
 }
 function testaTel(g, w) { g.fillStyle = '#0a0a0b'; g.fillRect(0, 0, w, 2000); g.fillStyle = '#f4f2ed'; g.textBaseline = 'middle'; }
-export function telConnessione(g, w, h, cifre, premuto) {
+export function telConnessione(g, w, h, cifre, premuto, tasto = '', voce = 'CONNETTI AL PC') {
   testaTel(g, w); const m = w * .08; g.textAlign = 'left';
   g.fillStyle = '#c8f751'; g.fillRect(m, h * .075, w * .1, w * .1); g.fillStyle = '#0a0a0b'; g.beginPath(); const k = w * .1 / 32; [[11, 6], [11, 25], [15.2, 21.2], [18.2, 27.6], [20.8, 26.3], [17.8, 20], [23.5, 20]].forEach(([a, b], i) => g[i ? 'lineTo' : 'moveTo'](m + a * k, h * .075 + b * k)); g.fill();
   g.fillStyle = '#f4f2ed'; g.font = `800 ${w * .068}px ${T}`; g.fillText('InfinityRemote', m + w * .14, h * .075 + w * .053);
@@ -54,9 +54,9 @@ export function telConnessione(g, w, h, cifre, premuto) {
   g.fillStyle = '#1b1b20'; g.fillRect(m, h * .235, w - 2 * m, h * .095); g.fillStyle = '#c8f751'; g.fillRect(m, h * .327, w - 2 * m, 4);
   g.fillStyle = '#f4f2ed'; g.font = `700 ${w * .108}px ${M}`; const s = cifre.replace(/(.{3})(?=.)/g, '$1 '); g.fillText(s, m + w * .03, h * .284, w - 2 * m - w * .06);
   g.fillStyle = premuto ? '#f4f2ed' : cifre.length === 9 ? '#c8f751' : '#2a2a31'; g.fillRect(m, h * .36, w - 2 * m, h * .078);
-  g.fillStyle = cifre.length === 9 ? '#0a0a0b' : '#9c9ca5'; g.font = `700 ${w * .056}px ${S}`; g.textAlign = 'center'; g.fillText('CONNETTI AL PC', w / 2, h * .401);
+  g.fillStyle = cifre.length === 9 ? '#0a0a0b' : '#9c9ca5'; g.font = `700 ${w * .056}px ${S}`; g.textAlign = 'center'; g.fillText(voce, w / 2, h * .401, w * .78);
   const tast = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'], cw = (w - 2 * m) / 3, ch = h * .098;
-  tast.forEach((t, i) => { if (!t) return; const x = m + (i % 3) * cw, y = h * .52 + (i / 3 | 0) * ch; g.fillStyle = '#131316'; g.fillRect(x + 3, y + 3, cw - 6, ch - 6); g.fillStyle = '#f4f2ed'; g.font = `600 ${w * .085}px ${S}`; g.fillText(t, x + cw / 2, y + ch / 2 + 2); });
+  tast.forEach((t, i) => { if (!t) return; const x = m + (i % 3) * cw, y = h * .52 + (i / 3 | 0) * ch; const giu = t === tasto; g.fillStyle = giu ? '#c8f751' : '#131316'; g.fillRect(x + 3, y + 3, cw - 6, ch - 6); g.fillStyle = giu ? '#0a0a0b' : '#f4f2ed'; g.font = `600 ${w * .085}px ${S}`; g.fillText(t, x + cw / 2, y + ch / 2 + 2); });
 }
 // Zona dello schermo del telefono dove compare il PC (in frazioni dell'altezza)
 export const VISTA = { alto: .115, basso: .115 + (.406 * 9 / 16) / .878 };

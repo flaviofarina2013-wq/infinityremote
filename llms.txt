@@ -30,6 +30,6 @@
 - [Segnalazioni](https://github.com/flaviofarina2013-wq/infinityremote/issues): problemi e richieste
 
 ## Optional
-- [Pagina del sito](https://flaviofarina2013-wq.github.io/infinityremote/): versione con scena 3D, prove interattive e minigioco
+- [Pagina del sito](https://flaviofarina2013-wq.github.io/infinityremote/): versione con scena 3D, spot animato e prove interattive
 - [Sorgenti del sito](https://github.com/flaviofarina2013-wq/infinityremote/tree/gh-pages/sorgente): testi, stile e codice della pagina
 - [Progetto Blender](https://flaviofarina2013-wq.github.io/infinityremote/modelli/infinityremote-modelli.blend): i quattro modelli 3D

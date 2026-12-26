@@ -20,6 +20,21 @@ Tre passaggi, sulla tua rete. Il PC da controllare è un PC Windows. Il telefono
 
 Dopo il contatto, video, audio e comandi passano direttamente tra i due dispositivi. Se il collegamento diretto non riesce entro circa 0,8 secondi, il server fa da tramite.
 
+## Come funziona, in 56 secondi
+
+Uno spot che il tuo browser disegna fotogramma per fotogramma. Non c’è nessun video da scaricare.
+
+- Il PC e tu: Il tuo PC è lì. Tu sei qui.
+- Tre passaggi: Tre passaggi.
+- Il server: Avvia il server. Gira sul tuo PC.
+- L’ID: Apri l’app sul PC. Compare il suo ID.
+- Il telefono: Scrivi l’ID sul telefono.
+- Il collegamento: Collegamento diretto. Cifrato. Lo schermo del PC, in mano.
+- Tocchi e comandi: Tocchi qui. Succede lì.
+- Strada chiusa: Strada chiusa? Passa dal server.
+- Che cosa passa: Video. Audio. File. Anche da PC a PC.
+- InfinityRemote: Gratis. Senza account.
+
 ## Che cosa fa
 
 Queste sono le funzioni della versione 2.4.0.
@@ -150,7 +165,7 @@ Sul suo PC installi il setup, avvii il server e l'app Host e leggi l'ID di 9 cif
 
 ## Come leggere il sito
 
-Il sito è una pagina sola, pubblica, senza accesso, senza captcha e senza cookie banner. Il testo italiano è già nell’HTML e si legge anche senza JavaScript. La scena 3D, le animazioni, la musica e il minigioco sono decorativi: tutte le informazioni sono anche in questo file.
+Il sito è una pagina sola, pubblica, senza accesso, senza captcha e senza cookie banner. Il testo italiano è già nell’HTML e si legge anche senza JavaScript. La scena 3D, le animazioni e la musica sono decorativi: tutte le informazioni sono anche in questo file.
 
 ## Prove interattive nella pagina
 
@@ -159,7 +174,6 @@ Il sito è una pagina sola, pubblica, senza accesso, senza captcha e senza cooki
 - Audio: Due colpi: a sinistra il PC, a destra il telefono 21 millisecondi dopo. Si sente meglio con le cuffie.
 - SHA-256: Sulla rete viaggia solo questa impronta. La calcola adesso il tuo browser e non esce da questa pagina. Non usare una password vera.
 - Dentro il collegamento: Un fotogramma parte dal PC e attraversa la tua rete. Seguilo.
-- Porta aperta: Un minigioco. Sei il cursore: vola nel collegamento, passa dalle porte aperte e raccogli i pixel. Hai tre tentativi. Sul telefono trascina il dito. Sul PC usa il mouse o le frecce.
 
 ## Modelli 3D in Blender
 

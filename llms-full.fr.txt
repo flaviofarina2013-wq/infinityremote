@@ -20,6 +20,21 @@ Trois étapes, sur votre réseau. Le PC à contrôler est un PC Windows. Le tél
 
 Après le contact, la vidéo, l'audio et les commandes passent directement entre les deux appareils. Si la connexion directe n'y arrive pas en 0,8 seconde environ, le serveur sert d'intermédiaire.
 
+## Comment ça marche, en 56 secondes
+
+Un spot que votre navigateur dessine image par image. Il n’y a aucune vidéo à télécharger.
+
+- Le PC et vous: Votre PC est là-bas. Vous êtes ici.
+- Trois étapes: Trois étapes.
+- Le serveur: Démarrez le serveur. Il tourne sur votre PC.
+- L’ID: Ouvrez l’app sur le PC. Son ID apparaît.
+- Le téléphone: Saisissez l’ID sur le téléphone.
+- La connexion: Connexion directe. Chiffrée. L’écran du PC, en main.
+- Gestes et commandes: Vous touchez ici. Ça se passe là-bas.
+- Route barrée: Route barrée ? Le serveur prend le relais.
+- Ce qui passe: Vidéo. Audio. Fichiers. Aussi de PC à PC.
+- InfinityRemote: Gratuit. Sans compte.
+
 ## Ce qu'il fait
 
 Voici les fonctions de la version 2.4.0.
@@ -129,7 +144,7 @@ Sur son PC, installez le programme d'installation, démarrez le serveur et l'app
 
 ## Comment lire le site
 
-Le site est une seule page publique, sans connexion, sans captcha et sans bandeau de cookies. Le texte italien est déjà dans le HTML et se lit sans JavaScript ; les autres langues ont besoin de JavaScript dans la page, utilisez donc ces fichiers texte. La scène 3D, les animations, la musique et le mini-jeu sont décoratifs : toutes les informations sont aussi dans ce fichier.
+Le site est une seule page publique, sans connexion, sans captcha et sans bandeau de cookies. Le texte italien est déjà dans le HTML et se lit sans JavaScript ; les autres langues ont besoin de JavaScript dans la page, utilisez donc ces fichiers texte. La scène 3D, les animations et la musique sont décoratifs : toutes les informations sont aussi dans ce fichier.
 
 ## Essais interactifs dans la page
 
@@ -138,7 +153,6 @@ Le site est une seule page publique, sans connexion, sans captcha et sans bandea
 - Audio: Deux coups : à gauche le PC, à droite le téléphone 21 millisecondes plus tard. On l’entend mieux au casque.
 - SHA-256: Seule cette empreinte circule sur le réseau. Votre navigateur la calcule maintenant et elle ne quitte pas cette page. N’utilisez pas un vrai mot de passe.
 - Dans la connexion: Une image part du PC et traverse votre réseau. Suivez-la.
-- Port ouvert: Un mini-jeu. Vous êtes le curseur : volez dans la connexion, passez par les ports ouverts et ramassez les pixels. Vous avez trois essais. Sur téléphone, faites glisser le doigt. Sur PC, utilisez la souris ou les flèches.
 
 ## Modèles 3D dans Blender
 

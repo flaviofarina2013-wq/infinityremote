@@ -1,9 +1,8 @@
 // La scena 3D: i modelli Blender, lo schermo del PC che si scompone in pixel e il nastro a ∞.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { carica, MAT, RUOTA, vetroTelefono } from './modelli.js';
 import { creaMondo, creaPosa } from './mondo.js';
-import { creaGioco } from './gioco.js';
 import { tela, scrivania, finestre, segno, appHost, telConnessione, telSessione, pcConTelefono, telHome, freccia, VISTA } from './disegni.js';
 
 const { PI, sin, cos, min, max, abs, exp, tan } = Math, FOV = 26, TF = tan(FOV * PI / 360);
@@ -14,6 +13,8 @@ const ID = '847•••722';
 const BASE = { cw: 7, ch: 4, gy: 0, gx: 0, Mx: 0, My: 0, Mz: 0, Mr: 0, Mt: 0, Ms: 0, Me: 0, Mo: 1, Fx: 0, Fy: 0, Fz: 0, Fr: 0, Ft: 0, Fk: 0, Fs: 0, Fo: 1, Fb: 0, Lx: 0, Ly: 0, Lz: 0, Lr: 0, Ls: 0, Lo: 0, Sx: 0, Sy: 0, Sz: 0, Ss: 0, So: 1, nastro: 0, giro: 0, na: 3.1, nw: 1, ny: 0, flusso: 0, incl: 0, conn: 0, ds: 0, cop: 0, fig: 0, rot: 0, tin: 0 };
 const STATI = {
   eroe(r) { const s = lim((1.75 - r) / .95), th = s * .78, L = lerp(2.15, 1.32, s), ax = -L * cos(th), ay = L * sin(th) * .82; return { cw: lerp(7.6, 4.75, s), ch: lerp(3.5, 4, s), gx: .05, Mx: ax, My: ay + .08, Mz: -.5, Mr: .42, Mt: .02, Ms: lerp(1, .92, s), Me: 1, Fx: -ax + .1, Fy: -ay - .1, Fz: 1, Fr: -.42, Ft: -.06, Fk: -.1, Fs: lerp(2.35, 2.1, s), nastro: 1, nw: .8, na: lerp(3.25, 2.7, s), incl: th * .9, ds: 1 }; },
+  /* uscita di scena: i dispositivi vengono incontro a chi guarda e l'infinito si apre */
+  uscita(r) { const e = STATI.eroe(r); return { ...e, gx: .34, gy: .3, Mx: e.Mx * 1.55, My: e.My + .5, Mz: 1.1, Mr: 1, Ms: e.Ms * 1.25, Fx: e.Fx * 1.6, Fy: e.Fy - .4, Fz: 2.4, Fr: -1.1, Fk: -.35, Fs: e.Fs * 1.25, na: e.na * 1.45, nw: 1.7, giro: 1.1 }; },
   intro(r) { const s = lim((1.4 - r) / .7), L = lerp(1.7, 1.05, s); return { cw: lerp(6.4, 4.2, s), ch: 3.8, gx: .22, gy: -.25, Mx: -L, My: .3 + s * .5, Mz: -.6, Mr: .5, Ms: .85, Me: .35, Mo: .0, Fx: L, Fy: -.4 - s * .4, Fz: .7, Fr: -.5, Fs: 1.8, Fo: 0, nastro: .28, na: 2.9, nw: .7, incl: s * .5 }; },
   p1(r) { const s = lim((1.4 - r) / .7), L = lerp(2.3, 1.7, s); return { cw: lerp(4.8, 3.3, s), ch: 2.9, gx: .2, gy: .3, Mx: -L, My: .6, Mz: -2.6, Mr: .5, Ms: .8, Me: .2, Mo: 0, Fx: L, Fy: .4, Fz: -2.2, Fr: -.6, Fs: 1.6, Fo: 0, Sy: -1.15, Ss: 1.42, nastro: 1, giro: 1, na: 1.55, nw: .55 }; },
   p2(r) { const s = lim((1.4 - r) / .7); return { cw: lerp(4.2, 3, s), ch: 2.4, gx: .04, gy: -.12, My: .12, Mr: -.1, Ms: 1.16, Mo: 1, Fx: lerp(2.6, 1.7, s), Fy: -.2, Fz: -1.8, Fr: -.7, Fs: 1.5, Fo: 0, Sx: lerp(-2.3, -1.4, s), Sy: -.2, Sz: -2.2, Ss: .9, nastro: .6, giro: 1, na: 1.42, nw: .3, ny: -.95 }; },
@@ -24,24 +25,14 @@ const STATI = {
   entraC(r) { return { ...STATI.entra(r), Fx: 6, cop: 1 }; },
   esce() { const k = 2.3, y = .439 - .878 * (VISTA.alto + VISTA.basso) / 2; return { cw: 2.1, ch: 3.3, Fy: -y * k, Fz: -.0275 * k, Fs: k, Mx: -5, Ms: .9, Mr: .5, Mz: -1, conn: 1 }; },
   esceC() { return { ...STATI.esce(), cop: 1 }; },
-  gioco(r) { const s = lim((1.4 - r) / .7), L = lerp(.55, .35, s); return { cw: lerp(4.3, 3.6, s), ch: 2.9, gx: .08, gy: .1, Mx: -L, My: .2, Mz: -.3, Mr: .3, Ms: 1.12, Fx: lerp(1.35, .95, s), Fy: -.55, Fz: 1, Fr: -.4, Fk: -.06, Fs: 1.7, conn: 1 }; },
   limiti(r) { const s = lim((1.4 - r) / .7); return { cw: lerp(6.6, 5.4, s), ch: 3.5, gx: .12, gy: -.2, nastro: 1, na: lerp(3.1, 2.65, s), nw: .95, rot: 1, tin: 1, conn: 1 }; },
   scarica() { return { cw: 3.3, ch: 3.1, gx: .1, nastro: 1, fig: 1, na: 2, conn: 1 }; },
   domande() { return { cw: 3, ch: 3.2, gx: .06, nastro: 1, fig: 1, na: 2, conn: 1 }; },
   modelli() { return { cw: 3.1, ch: 2.7, gx: .2, conn: 1 }; },
-  piede(r) { const s = lim((1.4 - r) / .7); return { cw: lerp(8.4, 5.4, s), ch: 3.6, gx: .1, gy: .12, nastro: 1, na: lerp(4, 2.8, s), nw: 1.25, conn: 1 }; },
+  piede(r) { const s = lim((1.4 - r) / .7); return { cw: lerp(8.4, 5.4, s), ch: 5.1, gx: .1, gy: .12, nastro: 1, na: lerp(4, 2.8, s), nw: 1.25, conn: 1 }; },
 };
 const stato = (n, r) => ({ ...BASE, ...STATI[n](r) });
 
-/* ---------- Materiali e modelli ---------- */
-const mat = (color, metalness, roughness, x = {}) => new THREE.MeshStandardMaterial({ color, metalness, roughness, ...x }), luce = c => new THREE.MeshBasicMaterial({ color: c, toneMapped: false });
-const MAT = { M_Metallo: mat(0x7f8bff, .82, .27), M_Base: mat(0x7f8bff, .82, .27), M_Telefono: mat(0x8f9aff, .85, .22), M_Grafite: mat(0x5a66e8, .78, .3), M_Chiaro: mat(0xaab4ff, .9, .24), M_Nero: mat(0x04051a, 0, .7), M_Scuro: mat(0x3a44c0, .72, .3), M_Tasto: mat(0xdfe3ff, .1, .42), M_TastoScuro: mat(0x1a2070, .4, .45), M_Lime: luce(0xc8f751), M_LED: luce(0xff6b52), M_Ciano: luce(0xc8f751), M_Bordo: luce(0xe8ecff), M_Nucleo: luce(0xc8f751), M_Vetro: new THREE.MeshStandardMaterial({ color: 0x8f9bff, metalness: .2, roughness: .08, transparent: true, opacity: .26, depthWrite: false, side: THREE.DoubleSide }), M_Schermo: mat(0x04051a, 0, .5) };
-const RUOTA = { host: n => /^(Pannello|Cornice|LED|BordoB|Ventola|TastoBordo)/.test(n) ? 'pannello' : /^(Base|Collo|Piede)/.test(n) ? 'piede' : /^(Tastiera|Tasto|Spazio|LuceT)/.test(n) ? 'tastiera' : /^(Mouse|Rotella)/.test(n) ? 'mouse' : null };
-async function carica(ld, file, gruppo, relativo) {
-  const { scene } = await ld.loadAsync(`modelli/${file}.glb`); scene.updateMatrixWorld(true); const sec = {};
-  scene.traverse(o => { if (!o.isMesh) return; const nome = o.name, r = gruppo(nome, o); if (!r) return; const [k, rif] = [].concat(r), geo = o.geometry.clone(); for (const a of Object.keys(geo.attributes)) if (a !== 'position' && a !== 'normal') geo.deleteAttribute(a); let mm = o.matrixWorld.clone(); const b = rif && scene.getObjectByName(rif); if (b) mm.premultiply(b.matrixWorld.clone().invert()); else if (relativo) mm.premultiply(new THREE.Matrix4().makeTranslation(...relativo)); geo.applyMatrix4(mm); (((sec[k] ??= {})[o.material.name]) ??= []).push(geo); });
-  const out = {}; for (const [k, ms] of Object.entries(sec)) { const g = new THREE.Group(); for (const [m, gg] of Object.entries(ms)) g.add(new THREE.Mesh(mergeGeometries(gg), MAT[m] || MAT.M_Scuro)); out[k] = g; } return out;
-}
 function ambiente(ren) {
   const s = new THREE.Scene(), p = new THREE.PMREMGenerator(ren), q = (c, i, x, y, z, a, b) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(a, b), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(i), side: 2 })); m.position.set(x, y, z); m.lookAt(0, 0, 0); s.add(m); };
   s.add(new THREE.Mesh(new THREE.SphereGeometry(20, 16, 12), new THREE.MeshBasicMaterial({ color: 0x1c27c8, side: 1 }))); q('#ffffff', 9, 0, 9, 3, 9, 4); q('#c8f751', 7, -10, 1, 3, 2, 9); q('#ff6b52', 7, 10, 0, 1, 2, 9); q('#ffffff', 5, 3, 2, 11, 5, 1.2); q('#8f9bff', 3, 0, -9, 0, 12, 5);
@@ -99,19 +90,16 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
   const sM = matSchermo(t.host, t.fin, [64, 36]), sF = matSchermo(t.conn, t.sess, [26, 56]), sL = matSchermo(t.desk, t.fin, [64, 36]);
   sL.uniforms.uMix.value = 1; sF.uniforms.uV.value.set(0, 1 - VISTA.basso, 1, 1 - VISTA.alto);
   /* il mondo vivo dentro gli schermi */
-  const STAZIONI = [96, 150, 206], METRI = 236, nomi = p => p.map((x, i) => [x, STAZIONI[i]]), mondo = creaMondo({ mobile, parole: nomi(parole), immagine: t.desk }), posa = creaPosa(mobile), gioco = creaGioco({ mondo, calmo }), rtS = new THREE.WebGLRenderTarget(384, 216, { depthBuffer: true, samples: 0 }), rtG = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: true, samples: mobile ? 0 : 4 }); for (const m of [sM, sF, sL]) { m.uniforms.tW.value = rtS.texture; m.uniforms.uW.value = 1; }
+  const STAZIONI = [96, 150, 206], METRI = 236, nomi = p => p.map((x, i) => [x, STAZIONI[i]]), mondo = creaMondo({ mobile, parole: nomi(parole), immagine: t.desk }), posa = creaPosa(mobile), rtS = new THREE.WebGLRenderTarget(384, 216, { depthBuffer: true, samples: 0 }), rtG = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: true, samples: mobile ? 0 : 4 }); for (const m of [sM, sF, sL]) { m.uniforms.tW.value = rtS.texture; m.uniforms.uW.value = 1; }
 
   /* modelli */
   const ld = new GLTFLoader(), [hst, lap, tel, pri] = await Promise.all([
     carica(ld, 'host', RUOTA.host, [0, -1.42, 0]),
-    carica(ld, 'controller-pc', (n, o) => { if (/^(SchermoPC|LogoPC)/.test(n)) return; let p = o; while (p) { if (p.name === 'Coperchio') return ['coperchio', 'Coperchio']; p = p.parent; } return 'base'; }),
-    carica(ld, 'telefono', (n, o) => { if (/^SchermoTel/.test(n)) return; let p = o; while (p) { if (p.name === 'Corpo') return ['corpo', 'Corpo']; p = p.parent; } return 'sostegno'; }),
-    carica(ld, 'prisma', (n, o) => /^Nucleo/.test(n) ? ['nucleo', 'Prisma'] : /^(Vetro|Bordo|Tappo)/.test(n) ? ['prisma', 'Prisma'] : 'base')]);
+    carica(ld, 'controller-pc', RUOTA.portatile), carica(ld, 'telefono', RUOTA.telefono), carica(ld, 'prisma', RUOTA.prisma)]);
   const M = new THREE.Group(), F = new THREE.Group(), L = new THREE.Group(), S = new THREE.Group(); scena.add(M, F, L, S);
   M.add(...Object.values(hst)); const pM = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 1.406), sM); pM.position.set(0, .04, .05); M.add(pM);
   const coper = new THREE.Group(); coper.position.set(0, .062, -.45); coper.add(lap.coperchio); const pL = new THREE.Mesh(new THREE.PlaneGeometry(1.2, .676), sL); pL.position.set(0, .44, .027); coper.add(pL); L.add(lap.base, coper);
-  const forma = new THREE.Shape(), a = .203, b = .439, q = .03; forma.moveTo(-a + q, -b); forma.lineTo(a - q, -b); forma.quadraticCurveTo(a, -b, a, -b + q); forma.lineTo(a, b - q); forma.quadraticCurveTo(a, b, a - q, b); forma.lineTo(-a + q, b); forma.quadraticCurveTo(-a, b, -a, b - q); forma.lineTo(-a, -b + q); forma.quadraticCurveTo(-a, -b, -a + q, -b);
-  const gF = new THREE.ShapeGeometry(forma, 6), uvF = gF.attributes.uv; for (let i = 0; i < uvF.count; i++) uvF.setXY(i, gF.attributes.position.getX(i) / (2 * a) + .5, gF.attributes.position.getY(i) / (2 * b) + .5);
+  const gF = vetroTelefono();
   const pF = new THREE.Mesh(gF, sF); pF.position.z = .0275; F.add(tel.corpo, pF, tel.sostegno); tel.sostegno.position.y = -.5; S.add(pri.base, pri.prisma, pri.nucleo); pri.prisma.position.y = pri.nucleo.position.y = .8;
 
   /* ombra morbida e alone di luce: si sommano alla pagina dietro il canvas */
@@ -140,13 +128,13 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
   function layout() {
     W = innerWidth; H = innerHeight; HH = max(H, cv.clientHeight || H); zone = {}; document.querySelectorAll('[data-zona]').forEach(z => { zone[z.dataset.zona] = z; });
     const y = e => e.getBoundingClientRect().top + scrollY, alt = e => e.offsetHeight; tappe = []; const T = (yy, s, z, salto) => tappe.push({ y: yy, s, z, salto });
-    T(0, 'eroe', 'eroe'); T(H * .22, 'eroe', 'eroe'); const pal = document.querySelector('.palco'), py = y(pal), P = alt(pal) - H;
-    ['intro', 'p1', 'p2', 'p3', 'p4'].forEach((s, i) => { T(py + P * (i ? i / 5 + .035 : 0), s, 'passi'); T(py + P * ((i + 1) / 5 - .045), s, 'passi'); }); tappe.at(-1).y = py + P;
+    T(0, 'eroe', 'eroe'); T(H * .16, 'eroe', 'eroe'); T(H * .95, 'uscita', 'eroe'); const pal = document.querySelector('.palco'), py = y(pal), P = alt(pal) - H;
+    ['intro', 'p1', 'p2', 'p3', 'p4'].forEach((s, i) => { T(py + P * (i ? i / 5 + .035 : 0) - (i ? 0 : H), s, 'passi', i ? 0 : 1); T(py + P * ((i + 1) / 5 - .045), s, 'passi'); }); tappe.at(-1).y = py + P;
     const vg = document.querySelector('.viaggio'), vy = y(vg), Vv = max(1, alt(vg) - H); info.volo = calmo ? null : [vy, Vv];
     if (!calmo) { T(vy + Vv * .035, 'entra', 'viaggio'); T(vy + Vv * .05, 'entra', 'viaggio'); T(vy + Vv * .14, 'entraC', 'viaggio'); T(vy + Vv * .5, 'entraC', 'viaggio'); T(vy + Vv * .501, 'esceC', 'viaggio'); T(vy + Vv * .88, 'esceC', 'viaggio'); T(vy + Vv * .965, 'esce', 'viaggio'); T(vy + Vv, 'esce', 'viaggio'); }
     const rt = document.querySelector('.rete'), ry = y(rt); T(ry - H * .05, 'rete', 'rete'); T(ry + H * 2, 'rete', 'rete');
     const Z = (n, da, a2, salto) => { const zy = y(zone[n]), za = alt(zone[n]), y0 = max(tappe.at(-1).y + 1, zy - H * da); T(y0, n, n, salto); T(max(y0 + 1, zy + za - H * a2), n, n); };
-    Z('gioco', 1.1, -.1, 1); Z('limiti', 1.1, -.1, 1); Z('scarica', 1.1, -.1, 1); Z('modelli', 1.1, .45, 1); Z('domande', .62, .3); Z('piede', .8, 0);
+    Z('limiti', 1.1, -.1, 1); Z('scarica', 1.1, -.1, 1); Z('modelli', 1.1, .45, 1); Z('domande', .62, .3); Z('piede', .8, 0);
     info.palco = [py, P];
   }
   const info = { palco: [0, 1], volo: null, passo: 0, sub: 0, q: 0, dentro: false, nome: '' };
@@ -157,7 +145,7 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
   function appHostAgg(k, ora) { const fatti = Math.floor(lim(k) * 9.99); let s = ''; for (let i = 0; i < 9; i++) s += i < fatti ? ID[i] : ((ora / 60 | 0) * 7 + i * 3) % 10; if (s === idTxt) return; idTxt = s; appHost(cHost.getContext('2d'), 1024, 576, s, fatti >= 9); t.host.needsUpdate = true; }
   function telAgg(k) { const m = ID.slice(0, Math.floor(lim(k / .8) * 9.99)), p = k > .9, s = m + p; if (s === telTxt) return; telTxt = s; telConnessione(cConn.getContext('2d'), 464, 1003, m, p); t.conn.needsUpdate = true; }
 
-  const v3 = new THREE.Vector3(), mT = new THREE.Matrix4(), mS = new THREE.Matrix4(); let fatica = 0, sD = scrollY, dtRT = 0, tM = 0, giroRT = 0, tAnim = 0, tF = 0, lento = 0, nFr = 0, prec = 0, spento = false, inizio = 0;
+  const v3 = new THREE.Vector3(), mT = new THREE.Matrix4(), mS = new THREE.Matrix4(); let fatica = 0, sD = scrollY, tM = 0, giroRT = 0, tAnim = 0, tF = 0, lento = 0, nFr = 0, prec = 0, spento = false, inizio = 0;
   const pl = (m, g, w, h, out) => { mS.makeScale(w, h, 1); out.multiplyMatrices(m.matrixWorld, mS); };
   /* il ridimensionamento svuota il canvas: si fa solo se serve e subito prima di disegnare */
   let misura = ''; const adatta = () => { const k = W + 'x' + HH + 'x' + dpr; if (k === misura) return; misura = k; ren.setPixelRatio(dpr); ren.setSize(W, HH, false); rtG.setSize(max(2, W * dpr | 0), max(2, HH * dpr | 0)); posa.misura(W * dpr | 0, HH * dpr | 0); };
@@ -165,13 +153,8 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
   function vigila(dt) {
     if (dt > .004 && !document.hidden) { nFr++; lento += dt; if (nFr === 50) { const m = lento / nFr; nFr = lento = 0; if (m > .027 && dpr > .8) { dpr = max(.75, dpr * .82); fatica++; alo.visible = false; gp.setDrawRange(0, max(n * .45, (gp.drawRange.count === Infinity ? n : gp.drawRange.count) * .8) | 0); } } }
   }
-  /* durante la partita il renderer lavora solo per il gioco */
-  function partita(ora) {
-    const asp = W / HH, st = gioco.passo(ora, asp); gioco.gr.visible = true; ren.setRenderTarget(rtG); ren.setClearColor(0, 1); ren.clear(); ren.render(mondo.s, gioco.cam); ren.setRenderTarget(null); gioco.gr.visible = false;
-    const P2 = posa.U; P2.uCel.value.set(asp / (16 / 9), 1, 0, 0); P2.uMos.value = st.mos; v3.copy(mondo.sole).project(gioco.cam); P2.uSole.value.set(v3.x * .5 + .5, v3.y * .5 + .5); P2.uRag.value = (W < H ? .16 : .26) * (1 - mondo.U.uNotte.value); P2.uBag.value = (W < H ? .22 : .36) + mondo.U.uNotte.value * .75; P2.uVel.value = calmo ? 0 : .5 + st.v * .035 + st.scossa * 3; P2.uAsp.value = asp; P2.uLampo.value = st.lampo; posa.disegna(ren, rtG); ren.setClearColor(0, 0); vigila(min(.05, (ora - prec) / 1000)); prec = ora;
-  }
   function passo(ora) {
-    adatta(); if (gioco.attivo) { partita(ora); return; }
+    adatta();
     const vero = scrollY, dtS = min(.05, (ora - prec) / 1000 || .016); if (calmo || abs(vero - sD) > H * 2.5) sD = vero; else sD += (vero - sD) * (1 - exp(-dtS * 9)); if (abs(vero - sD) < .5) sD = vero; const sy = sD; let i = 0; while (i < tappe.length - 1 && tappe[i + 1].y <= sy) i++; const A = tappe[i], B = tappe[min(i + 1, tappe.length - 1)]; let k = A === B || B.y <= A.y ? 0 : lim((sy - A.y) / (B.y - A.y));
     const salto = B.salto && A.z !== B.z, ra = zone[A.z].getBoundingClientRect(), rb = zone[B.z].getBoundingClientRect(); if (salto) k = rb.top < H * 1.05 ? 1 : 0; const ks = salto ? k : sm(k);
     const R = { l: lerp(ra.left, rb.left, ks), t: lerp(ra.top, rb.top, ks), w: lerp(ra.width, rb.width, ks), h: lerp(ra.height, rb.height, ks) };
@@ -203,13 +186,13 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
     coper.rotation.x = lerp(1.5, -.28, sm(mod ? com.modV[1] : com.modoV)); pri.prisma.rotation.y = tAnim * .5; pri.nucleo.rotation.set(tAnim * .9, tAnim * 1.3, 0); const vivo = nome === 'rete' && com.relay ? 1 : 0; pri.nucleo.scale.setScalar(1 + (calmo ? 0 : (.12 + vivo * .5) * abs(sin(tAnim * (3 + vivo * 6)))));
 
     /* schermi */
-    const p4 = nome === 'p4' || s.conn > .5, spec = inRete && com.modo === 2; sM.uniforms.tA.value = spec ? t.spec : t.host; sM.uniforms.uMix.value = spec ? 0 : nome === 'eroe' ? 1 : (nome === 'p2' || nome === 'p1' || nome === 'intro') ? 0 : max(s.conn, s.ds, lim((pp - 2.95) / .12)); sM.uniforms.uOv.value = nome === 'gioco' ? 0 : 1 - sm(s.cop * 2.2); sF.uniforms.uOv.value = nome === 'gioco' ? 0 : 1 - sm(s.cop * 2.2); sM.uniforms.uOn.value = s.Mo;
+    const p4 = nome === 'p4' || s.conn > .5, spec = inRete && com.modo === 2; sM.uniforms.tA.value = spec ? t.spec : t.host; sM.uniforms.uMix.value = spec ? 0 : nome === 'eroe' || nome === 'uscita' ? 1 : (nome === 'p2' || nome === 'p1' || nome === 'intro') ? 0 : max(s.conn, s.ds, lim((pp - 2.95) / .12)); sM.uniforms.uOv.value = 1 - sm(s.cop * 2.2); sF.uniforms.uOv.value = 1 - sm(s.cop * 2.2); sM.uniforms.uOn.value = s.Mo;
     const cn = max(s.conn, s.ds); sF.uniforms.tA.value = spec ? t.home : t.conn; sF.uniforms.uMix.value = spec ? 0 : com.taglio && inRete ? 0 : nome === 'p4' ? sm(lim((pp - 4.12) / .3)) : cn; sF.uniforms.uOn.value = s.Fo; sL.uniforms.uOn.value = com.taglio && inRete ? 0 : 1; if (com.taglio && inRete && !spec) sF.uniforms.uOn.value = 0;
     if (spec) sM.uniforms.uOn.value = com.taglio ? .0 : 1; for (const m of [sM, sF, sL]) m.uniforms.uT.value = tAnim; sM.uniforms.uVia.value = !spec && s.flusso > .6 && !com.taglio ? 1 : 0; sF.uniforms.uVia.value = spec && !com.taglio ? 1 : 0;
 
     /* cursore: segue chi guarda, altrimenti gira da solo */
     let u = punt.u, v = punt.v; if (ora - punt.tempo > 2200 || calmo) { u = .5 + .3 * sin(tAnim * .5 + 1) * cos(tAnim * .23); v = .5 + .27 * sin(tAnim * .71); } cu.u += (u - cu.u) * (calmo ? 1 : .2); cu.v += (v - cu.v) * (calmo ? 1 : .2); const vedi = s.Mo > .5 && sM.uniforms.uMix.value > .5;
-    c1.visible = vedi && !spec && s.cop < .05 && nome !== 'gioco'; c1.position.x = (cu.u - .5) * 2.5; c1.position.y = (cu.v - .5) * 1.406; c3.visible = !com.taglio; c3.position.x = (cu.u - .5) * 1.2; c3.position.y = (cu.v - .5) * .676; c2.visible = sF.uniforms.uMix.value > .5 && !spec && sF.uniforms.uOn.value > .5 && s.cop < .05 && nome !== 'gioco'; c2.position.x = (cu.u - .5) * .406; c2.position.y = .439 - .878 * lerp(VISTA.basso, VISTA.alto, cu.v);
+    c1.visible = vedi && !spec && s.cop < .05; c1.position.x = (cu.u - .5) * 2.5; c1.position.y = (cu.v - .5) * 1.406; c3.visible = !com.taglio; c3.position.x = (cu.u - .5) * 1.2; c3.position.y = (cu.v - .5) * .676; c2.visible = sF.uniforms.uMix.value > .5 && !spec && sF.uniforms.uOn.value > .5 && s.cop < .05; c2.position.x = (cu.u - .5) * .406; c2.position.y = .439 - .878 * lerp(VISTA.basso, VISTA.alto, cu.v);
     const kc = (ora - clic.t) / 500; an.visible = kc < 1 && vedi; if (an.visible) { an.position.x = c1.position.x; an.position.y = c1.position.y; an.scale.setScalar(.05 + kc * .3); mAn.opacity = 1 - kc; }
 
     kM.value = .5 * sM.uniforms.uOn.value * (1 - lim(s.cop * 3)); kF.value = .4 * sF.uniforms.uOn.value * (1 - lim(s.cop * 3)); kO.value = .5 * (1 - lim(s.cop * 3)); lS.intensity = 7 * sM.uniforms.uOn.value;
@@ -224,7 +207,7 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
     if (dentro) {
       const sw = copre, sh = sw * 9 / 16, cx = R.l + R.w / 2, cy = R.t + R.h / 2, x0 = sw / 2 - cx, y0 = sh / 2 - cy; mondo.cam.aspect = 16 / 9; mondo.cam.setViewOffset(sw, sh, x0, y0, W, HH); ren.setRenderTarget(rtG); ren.setClearColor(0, 1); ren.clear(); ren.render(mondo.s, mondo.cam); ren.setRenderTarget(null); const P2 = posa.U; P2.uCel.value.set(W / sw, HH / sh, x0 / sw, 1 - (y0 + HH) / sh); P2.uMos.value = max(1 - lim(q / .055), lim((q - .945) / .055)); v3.copy(mondo.sole).project(mondo.cam); P2.uSole.value.set(v3.x * .5 + .5, v3.y * .5 + .5); P2.uRag.value = (W < H ? .17 : .28) * (1 - mondo.U.uNotte.value * (1 - mondo.U.uAlba.value)) * (1 - mondo.U.uAlba.value * .5); P2.uBag.value = (W < H ? .22 : .38) + mondo.U.uNotte.value * (1 - mondo.U.uAlba.value) * .75; P2.uVel.value = calmo ? 0 : .35 + vel * 2.4; P2.uAsp.value = W / HH; P2.uLampo.value = 0; posa.disegna(ren, rtG); ren.setClearColor(0, 0);
     } else {
-      if (primo || !(giroRT++ % ((mobile ? 3 : 2) + min(fatica, 3))) || s.cop > .02) { const pr = nome === 'gioco'; dtRT += dt; if (pr) { gioco.prova(calmo ? 0 : min(.12, dtRT)); gioco.gr.visible = true; } else { mondo.cam.aspect = 16 / 9; mondo.cam.clearViewOffset(); mondo.cam.updateProjectionMatrix(); } dtRT = 0; ren.setRenderTarget(rtS); ren.setClearColor(0, 1); ren.clear(); ren.render(mondo.s, pr ? gioco.cam : mondo.cam); gioco.gr.visible = false; ren.setRenderTarget(null); ren.setClearColor(0, 0); }
+      if (primo || !(giroRT++ % ((mobile ? 3 : 2) + min(fatica, 3))) || s.cop > .02) { mondo.cam.aspect = 16 / 9; mondo.cam.clearViewOffset(); mondo.cam.updateProjectionMatrix(); ren.setRenderTarget(rtS); ren.setClearColor(0, 1); ren.clear(); ren.render(mondo.s, mondo.cam); ren.setRenderTarget(null); ren.setClearColor(0, 0); }
       ren.render(scena, cam);
     }
     vigila(dt);
@@ -232,8 +215,8 @@ export async function creaScena({ calmo, pronta, parole, apertura }) {
   const cu = { u: .5, v: .5 };
   document.querySelector('#nome')?.after(cv); layout(); ren.compile(scena, cam); ren.compile(mondo.s, mondo.cam); pronta?.();
   return {
-    passo, layout, info, com, cv, gioco, parti: { alo, pix, M, F, scena, mondo }, gioca: e => { gioco.avvia(e, W / HH); }, finito: () => { gioco.ferma(); },
-    punta(x, y) { punt.x = x / W * 2 - 1; punt.y = -(y / H * 2 - 1); punt.cx = x; punt.cy = y; punt.tempo = performance.now(); const z = zone[attuale === 'eroe' ? 'eroe' : 'passi'] || zone.eroe, r = z.getBoundingClientRect(); punt.u = lim((x - r.left) / r.width, .02, .97); punt.v = lim(1 - (y - r.top) / r.height, .04, .97); },
+    passo, layout, info, com, cv, parti: { alo, pix, M, F, scena, mondo },
+    punta(x, y) { punt.x = x / W * 2 - 1; punt.y = -(y / H * 2 - 1); punt.cx = x; punt.cy = y; punt.tempo = performance.now(); const z = zone[attuale === 'eroe' || attuale === 'uscita' ? 'eroe' : 'passi'] || zone.eroe, r = z.getBoundingClientRect(); punt.u = lim((x - r.left) / r.width, .02, .97); punt.v = lim(1 - (y - r.top) / r.height, .04, .97); },
     parole(p) { mondo.scrivi(nomi(p), innerWidth < innerHeight); },
     clic() { clic.t = performance.now(); }, taglia(v) { com.taglio = v ? 1 : 0; com.cade = 0; if (!v) com.relay = 0; }, relay() { com.taglio = 0; com.cade = 0; com.relay = 1; U.uRelay.value = 1; },
   };

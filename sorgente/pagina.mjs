@@ -24,10 +24,13 @@ const LOG = [
 ];
 const cod = s => s.replace(/\[\[(.+?)\]\]/g, '<code>$1</code>');
 const tit = s => s.split(' ').map(p => `<span class="p"><span>${p}</span></span>`).join(' ');
+export const CAPITOLI = [0, 8, 10, 16, 22, 28, 37.35, 42, 46, 50];
+const COPIONE = x => [[x.li, x.qui], [x.tre], [x.p1, x.p1b], [x.p2, x.p2b], [x.p3], [x.diretto, x.cifrato, x.mano], [x.tocchi, x.succede], [x.chiusa, x.server], [x.video, x.audio, x.file, x.pcpc], [x.gratis]].map(v => v.join(' '));
+export const copione = t => COPIONE(t.film.spot).map((r, i) => [t.film.capitoli[i], r]);
 const giu = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v8h2v2H9v2H7v-2H5V9h2zM3 7h2v2H3zm8 0h2v2h-2zM2 14h12v1.6H2z"/></svg>';
 
 export function testata(t, lingua) {
-  const voci = [['come-funziona', t.nav.comeFunziona], ['funzioni', t.nav.funzioni], ['novita', t.nav.novita], ['limiti', t.nav.limiti], ['download', t.nav.download], ['domande', t.nav.domande]];
+  const voci = [['film', t.nav.comeFunziona], ['funzioni', t.nav.funzioni], ['novita', t.nav.novita], ['limiti', t.nav.limiti], ['download', t.nav.download], ['domande', t.nav.domande]];
   return `
 <a class="salta" href="#contenuto">${t.nav.salta}</a>
 <header class="testata">
@@ -70,6 +73,28 @@ export function contenuto(t) {
     </div>
   </div>
   <p class="invito">${t.hero.invito}</p>
+</section>
+
+<section id="film" class="film" data-campo="cobalto" aria-labelledby="t-film">
+  <div class="f-corsa"><div class="f-fermo">
+    <header class="f-testa"><h2 id="t-film">${tit(t.film.titolo)}</h2><p>${t.film.intro}</p></header>
+    <div class="f-quadro" data-stato="play">
+      <i class="f-attesa" aria-hidden="true"></i>
+      <div class="f-comandi">
+        <button type="button" class="f-play" aria-label="${t.film.play}" data-play="${t.film.play}" data-pausa="${t.film.pausa}" data-rivedi="${t.film.rivedi}"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-play" d="M4 2h2v2h2v2h2v1h2v2h-2v1H8v2H6v2H4z"/><path class="i-pausa" d="M3 2h4v12H3zM9 2h4v12H9z"/></svg></button>
+        <div class="f-linea"><input class="f-tempo" type="range" min="0" max="56" step="0.1" value="0" aria-label="${t.film.tempo}"><ol class="f-capitoli" aria-hidden="true">${CAPITOLI.map((c, i) => `<li data-t="${c}" style="--t:${(c / 56).toFixed(4)}"><span class="nascosto">${t.film.capitoli[i]}</span></li>`).join('')}</ol></div>
+        <button type="button" class="f-audio" aria-pressed="false" aria-label="${t.film.audio}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 5h3l1-1h1V3h1V2h2v12H7v-1H6v-1H5l-1-1H1z"/><path class="i-onde" d="M11 5h1v1h1v4h-1v1h-1zM13 3h1v1h1v8h-1v1h-1v-2h1V5h-1z"/></svg></button>
+        <button type="button" class="f-pieno" aria-pressed="false" aria-label="${t.film.pieno}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></svg></button>
+      </div>
+      <button type="button" class="tasto pieno f-guarda"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 5h3l1-1h1V3h1V2h2v12H7v-1H6v-1H5l-1-1H1zM11 5h1v1h1v4h-1v1h-1zM13 3h1v1h1v8h-1v1h-1v-2h1V5h-1z"/></svg><b>${t.film.guarda}</b></button>
+      <div class="f-fine" inert>
+        <a class="tasto pieno" href="${DL}InfinityRemote-PC-Setup-${VERSIONE}.exe">${giu}<b>${t.hero.btnWin}</b></a>
+        <a class="tasto" href="${DL}InfinityRemote-Telefono-${VERSIONE}.apk">${giu}<b>${t.hero.btnAnd}</b></a>
+        <button type="button" class="tasto f-rivedi"><b>${t.film.rivedi}</b></button>
+      </div>
+    </div>
+  </div></div>
+  <details class="f-copione"><summary>${t.film.copione}</summary><dl>${copione(t).map(([c, r]) => `<div><dt>${c}</dt><dd>${r}</dd></div>`).join('')}</dl></details>
 </section>
 
 <section id="come-funziona" class="palco" data-campo="cobalto" aria-labelledby="t-come">
@@ -147,30 +172,15 @@ export function contenuto(t) {
   ${lab(6, `<div class="leve"><label><input type="checkbox" id="upnp"><span></span>${l.fuori.upnp}</label><label><input type="checkbox" id="cgnat"><span></span>${l.fuori.cgnat}</label></div>
     <p class="stato" id="stato-porta" role="status">${l.fuori.chiusa}</p>`,
     `<div class="porta" id="porta" data-stato="chiusa"><canvas aria-hidden="true"></canvas><span>${l.fuori.internet}</span><span>${l.fuori.router}<br>UDP 21116</span><span>${l.fuori.pc}</span></div>`, 'giro')}
-  <div class="altro"><h3>${tit(t.funzioni.altroTitolo)}</h3>
-    <dl>${t.funzioni.altro.map(v => `<div><dt>${v.dt}</dt><dd>${v.dd}</dd></div>`).join('')}</dl></div>
+  <div class="altro"><div class="altro-fermo"><h3>${tit(t.funzioni.altroTitolo)}</h3>
+    <dl class="pellicola">${t.funzioni.altro.map((v, i) => `<div data-scena="${i}"><dt>${v.dt}</dt><dd>${v.dd}</dd></div>`).join('')}</dl></div></div>
 </section>
 
 <section id="novita" class="novita" data-campo="cobalto" aria-labelledby="t-nov">
   <header class="capo"><h2 id="t-nov">${tit(t.novita.titolo)}</h2><p>${t.novita.intro}</p></header>
+  <div class="rullo" aria-hidden="true"></div>
   <ol>${t.novita.versioni.map(v => `<li><div><h3>${v.v}</h3><p>${v.data}</p></div><ul>${v.cose.map(c => `<li>${c}</li>`).join('')}</ul></li>`).join('')}</ol>
   <p><a href="${REPO}/blob/main/CHANGELOG.md">${t.novita.tutte}</a></p>
-</section>
-
-<section id="gioco" class="gioca" data-campo="cobalto" aria-labelledby="t-gio">
-  <div class="duo"><header><h2 id="t-gio">${tit(t.gioco.titolo)}</h2><p>${t.gioco.intro}</p><p>${t.gioco.come}</p>
-    <div class="gioca-via"><button class="tasto pieno grande" id="gioca" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1h3v2h3v2h3v2h2v2h-2v2H9v2H6v2H3z"/></svg><b>${t.gioco.gioca}</b></button><p class="record">${t.gioco.record} <output id="record">0</output></p></div></header>
-    <div class="zona zona-gioco" data-zona="gioco" aria-hidden="true"></div></div>
-  <dialog id="partita" aria-labelledby="t-gio">
-    <div class="arena" tabindex="0" autofocus></div>
-    <div class="quadro"><p class="q-punti"><span class="nascosto">${t.gioco.punti}</span><output id="g-punti">0</output><b id="g-combo"></b></p>
-      <p class="q-vite" id="g-vite" role="img" aria-label="${t.gioco.vite}: 3" data-n="3" data-nome="${t.gioco.vite}"><i></i><i></i><i></i></p>
-      <button type="button" class="suono" id="g-suono" aria-pressed="false" aria-label="${t.nav.musica}"><i></i><i></i><i></i><i></i></button><button type="button" id="g-esci">${t.gioco.esci}</button></div>
-    <p class="consiglio" id="g-consiglio">${t.gioco.suggerimento}</p>
-    <div class="esito" id="g-esito" hidden><h3>${t.gioco.fine}</h3><p class="nuovo" id="g-nuovo" hidden>${t.gioco.nuovo}</p>
-      <dl><div><dt>${t.gioco.punti}</dt><dd id="e-punti">0</dd></div><div><dt>${t.gioco.porte}</dt><dd id="e-porte">0</dd></div><div><dt>${t.gioco.record}</dt><dd id="e-record">0</dd></div></dl>
-      <div class="esito-via"><button type="button" class="tasto pieno" id="g-ancora"><b>${t.gioco.ancora}</b></button><button type="button" class="tasto" id="g-torna"><b>${t.gioco.torna}</b></button></div></div>
-  </dialog>
 </section>
 
 <section id="limiti" class="limiti" data-campo="lime" aria-labelledby="t-lim">

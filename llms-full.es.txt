@@ -20,6 +20,21 @@ Tres pasos, en tu red. El PC que se controla es un PC Windows. El teléfono y el
 
 Tras el contacto, vídeo, audio y órdenes pasan directamente entre los dos dispositivos. Si la conexión directa no lo consigue en unos 0,8 segundos, el servidor hace de intermediario.
 
+## Cómo funciona, en 56 segundos
+
+Un anuncio que tu navegador dibuja fotograma a fotograma. No hay ningún vídeo que descargar.
+
+- El PC y tú: Tu PC está ahí. Tú estás aquí.
+- Tres pasos: Tres pasos.
+- El servidor: Inicia el servidor. Funciona en tu PC.
+- El ID: Abre la app en el PC. Aparece su ID.
+- El teléfono: Escribe el ID en el teléfono.
+- La conexión: Conexión directa. Cifrada. La pantalla del PC, en tu mano.
+- Toques y control: Tocas aquí. Ocurre allí.
+- Camino cortado: ¿Camino cortado? Pasa por el servidor.
+- Qué pasa por ahí: Vídeo. Audio. Archivos. También de PC a PC.
+- InfinityRemote: Gratis. Sin cuenta.
+
 ## Qué hace
 
 Estas son las funciones de la versión 2.4.0.
@@ -129,7 +144,7 @@ En su PC instalas el instalador, inicias el servidor y la app Host y lees el ID 
 
 ## Cómo leer el sitio
 
-El sitio es una sola página pública, sin inicio de sesión, sin captcha y sin aviso de cookies. El texto en italiano ya está en el HTML y se lee sin JavaScript; los demás idiomas necesitan JavaScript en la página, así que usa estos archivos de texto. La escena 3D, las animaciones, la música y el minijuego son decorativos: toda la información está también en este archivo.
+El sitio es una sola página pública, sin inicio de sesión, sin captcha y sin aviso de cookies. El texto en italiano ya está en el HTML y se lee sin JavaScript; los demás idiomas necesitan JavaScript en la página, así que usa estos archivos de texto. La escena 3D, las animaciones y la música son decorativos: toda la información está también en este archivo.
 
 ## Pruebas interactivas en la página
 
@@ -138,7 +153,6 @@ El sitio es una sola página pública, sin inicio de sesión, sin captcha y sin 
 - Audio: Dos golpes: a la izquierda el PC, a la derecha el teléfono 21 milisegundos después. Se oye mejor con auriculares.
 - SHA-256: Por la red solo viaja esta huella. La calcula ahora tu navegador y no sale de esta página. No uses una contraseña real.
 - Dentro de la conexión: Un fotograma sale del PC y cruza tu red. Síguelo.
-- Puerto abierto: Un minijuego. Eres el cursor: vuela por la conexión, pasa por los puertos abiertos y recoge los píxeles. Tienes tres intentos. En el teléfono, arrastra el dedo. En el PC, usa el ratón o las flechas.
 
 ## Modelos 3D en Blender
 
